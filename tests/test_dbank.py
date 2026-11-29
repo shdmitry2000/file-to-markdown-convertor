@@ -141,6 +141,18 @@ def test_scrambled_hebrew_routes_to_vlm():
     assert d.called and vlm.transcribe_page.call_count == 1
 
 
+def test_lost_characters_route_to_vlm():
+    # docling-parse 7.25+ (docling 2.154) turns digits and punctuation of some Hebrew
+    # fonts into U+FFFD while the text layer has them (nabats 360: "10" -> "1�",
+    # "6" -> "�"); the word checks pass, so the page needs its own check.
+    page = PROSE + " לא תפחת מ-10 ימי עסקים רצופים, ולגבי שאר בעלי התפקידים לא תפחת מ-6 ימי עסקים"
+    lost = PROSE + " לא תפחת מ � 1� ימי עסקים רצופים � ולגבי שאר בעלי התפקידים לא תפחת מ � � ימי עסקים"
+    _, d, vlm = _run([_page(page)], (lost, 0))
+    assert d.called and vlm.transcribe_page.call_count == 1
+    _, d, vlm = _run([_page(page)], (page, 0))
+    assert d.called and not vlm.transcribe_page.called
+
+
 def test_empty_vlm_answer_is_retried_once():
     out, _, vlm = _run([_page(HEB)], (HEB, 1), vlm_outputs=["", "| VLM table |"])
     assert vlm.transcribe_page.call_count == 2 and "| VLM table |" in out

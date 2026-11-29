@@ -76,6 +76,10 @@ _IMAGE_MIN_AREA_FRAC = 0.10  # a page image covering >= this fraction routes to 
 # Text layers from a broken font encoding are mostly C0 control characters (measured
 # 0.82-0.95 on such pages, <= 0.04 on every readable page of the sample set).
 _UNREADABLE_CTRL_RATIO = 0.20
+# docling-parse 7.25+ (docling 2.154) turns digits and punctuation of some Hebrew fonts
+# into U+FFFD while the text layer has them (nabats 360: "10" -> "1\ufffd", "6" ->
+# "\ufffd", and the answer said 5 days). More than this many extra on a page -> VLM.
+_LOST_CHARS_MAX = 2
 
 _PAGE_SEP = "\n\n---\n\n"
 # Each kept page starts with its ORIGINAL 1-based page number. Skipped (blank)
@@ -317,6 +321,12 @@ class DbankConverter(PDFConverter):
                     logger.warning(
                         "dbank: docling dropped text on page %d (%d/%d Hebrew words) "
                         "— VLM fallback", i, _heb_word_count(md), ref_words,
+                    )
+                    slots.append(["vlm", self._render(page), numeric_runs(page), i, md])
+                elif (lost := md.count("\ufffd") - text.count("\ufffd")) > _LOST_CHARS_MAX:
+                    logger.warning(
+                        "dbank: docling lost %d characters on page %d (U+FFFD where the "
+                        "text layer has them) — VLM fallback", lost, i,
                     )
                     slots.append(["vlm", self._render(page), numeric_runs(page), i, md])
                 elif (precision := _word_precision(md, text)) < self._precision_min:

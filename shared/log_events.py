@@ -81,6 +81,10 @@ CATALOGUE: dict[str, tuple[str, int]] = {
     "space_request.approved": ("space", W),
     "space_request.refused": ("space", W),
     "space_request.done": ("space", W),
+    "space_request.question": ("space", W),
+    "space_request.replied": ("space", W),
+    "space_request.resubmitted": ("space", W),
+    "space_request.renamed": ("space", W),
     "space.updated": ("space", W),
     "space.active_system_changed": ("space", W),
     "space.connector_changed": ("space", W),
@@ -132,6 +136,7 @@ CATALOGUE: dict[str, tuple[str, int]] = {
     "memory.updated": ("data", W),
     "memory.forgotten": ("data", W),
     "memory.graph_rebuilt": ("data", W),
+    "object.action": ("data", W),
     "eval.run_started": ("data", W),
     # H. reads (LOG_READ_EVENTS)
     "search.performed": ("read", I),

@@ -132,6 +132,7 @@ CATALOGUE: dict[str, tuple[str, int]] = {
     "memory.updated": ("data", W),
     "memory.forgotten": ("data", W),
     "memory.graph_rebuilt": ("data", W),
+    "object.action": ("data", W),
     "eval.run_started": ("data", W),
     # H. reads (LOG_READ_EVENTS)
     "search.performed": ("read", I),

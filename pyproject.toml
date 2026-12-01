@@ -1,6 +1,6 @@
 [project]
 name = "file-to-markdown-convertor"
-version = "1.6.8"
+version = "1.6.8.2"
 description = "Centralized PDF to Markdown conversion service"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -68,7 +68,9 @@ constraint-dependencies = [
     "setuptools>=84.1.0",
     "click>=8.3.3",
     "pygments>=2.20.0",
-    "torch>=2.13.0",
+    "torch>=2.14.1,<2.15",  # torchvision 0.29.x is built against torch 2.14
+    # Xray (1.6.8.1): CVE-2026-137507, tar path traversal, fixed in 0.29.2.
+    "torchvision>=0.29.2",
     "transformers>=5.10.0",
     "litellm>=1.104.0",
     "fsspec>=2026.6.0",
@@ -78,9 +80,11 @@ constraint-dependencies = [
     # advisories check blocks them.
     "grpcio>=1.84.2",
     "mail-parser>=4.12.0",
-    # The Dockerfile swaps in opencv-python-headless at this exact version. 4.14 bundles
-    # ffmpeg 8.1.2; 5.0.0.93 bundles the older 8.1.1 (see .grype.yaml in rag_bank).
-    "opencv-python>=4.14.0.94,<5",
+    # The Dockerfile swaps in opencv-python-headless at this exact version. Xray
+    # (1.6.8.1): the 4.14.0.94 manylinux_2_28 wheel bundles AlmaLinux openssl-libs
+    # 1.1.1k-17 (CVE-2026-84782 High, fix -18) and libgfortran 8.5.0-28; 5.1.0.95
+    # bundles no OpenSSL at all, libgfortran -30 and a newer ffmpeg (libavcodec 63).
+    "opencv-python>=5.1.0.95,<6",
     # >>> runtime pins: config/runtime-pins.txt (scripts/sync_runtime_pins.py writes this block)
     "openai==2.54.0",
     "litellm==1.111.1",

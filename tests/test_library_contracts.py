@@ -99,7 +99,7 @@ def test_bounding_box_helpers():
 # --- the LLM factory and litellm ------------------------------------------------------
 
 def test_litellm_turns_image_detail_into_gemini_media_resolution():
-    """VLM_MEDIA_RESOLUTION=high rides on the image's `detail`; litellm maps it."""
+    """The page call's detail="high" rides on the image; litellm maps it."""
     from litellm.llms.vertex_ai.gemini.transformation import _convert_detail_to_media_resolution_enum
     assert _convert_detail_to_media_resolution_enum("high") == {"level": "MEDIA_RESOLUTION_HIGH"}
 

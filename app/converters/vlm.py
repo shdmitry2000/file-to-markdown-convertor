@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import base64
 import logging
-import os
 import re
 from pathlib import Path
 from typing import Callable, Optional
@@ -99,12 +98,11 @@ class VLMConverter(PDFConverter):
         from . import vlm_lane
 
         prompt_text = self._user_prompt if self._user_prompt else _PROMPT
-        # VLM_MEDIA_RESOLUTION (default high): the model reads the page at its high
-        # image resolution — on the Hebrew table bench (20 pages, gemini-3.8-flash) 0
-        # wrong numbers vs 1 at the provider's default, and no slower. "" = provider default.
-        detail = os.getenv("VLM_MEDIA_RESOLUTION", "high").strip().lower() or None
-        extra = {"detail": detail} if detail else {}
-        content = vlm_lane.client().vision_sync(prompt_text, [img_b64], **extra).strip()
+        # The model reads the page at its high image resolution — on the Hebrew table
+        # bench (20 pages, gemini-3.8-flash) 0 wrong numbers vs 1 at the provider's
+        # default, and no slower. Not a setting: LLM settings come from the factory or
+        # the space's connector, never this pod's env.
+        content = vlm_lane.client().vision_sync(prompt_text, [img_b64], detail="high").strip()
         content = re.sub(r"^```(?:markdown)?\n?", "", content)
         content = re.sub(r"\n?```$", "", content)
         return content.strip()

@@ -5,8 +5,9 @@ it. This replaces each placeholder, in reading order, with
 
     <!-- image page=3 n=2 id=p3-i2 bbox=0.12,0.40,0.88,0.71 -->
 
-page  the original page (1-based); a caller that converts one page at a time
-      (dbank) passes the real page, since docling sees page 1 there.
+page  the original page (1-based). A caller exporting ONE page passes it: from a
+      multi-page document only that page's pictures are matched; a one-page
+      document (docling saw page 1) is labelled with the caller's page.
 n     the picture's position among the pictures on that page (1-based).
 id    ``p<page>-i<n>``: unique within the file, so ``<file>#<id>`` names one image
       anywhere in the space.
@@ -54,6 +55,11 @@ def annotate_images(markdown: str, doc: Any, page: Optional[int] = None) -> str:
     if PLACEHOLDER not in markdown:
         return markdown
     pictures = _pictures(doc)
+    if page is not None and len(getattr(doc, "pages", {}) or {}) > 1:
+        # One page exported from a multi-page document (dbank converts in batches):
+        # that page's pictures only.
+        pictures = [pic for pic in pictures
+                    if getattr((getattr(pic, "prov", None) or [None])[0], "page_no", None) == page]
     if len(pictures) != markdown.count(PLACEHOLDER):
         return markdown
     per_page: dict[int, int] = {}

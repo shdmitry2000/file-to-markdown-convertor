@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import logging
+import os
 import re
 from pathlib import Path
 from typing import Callable, Optional
@@ -31,6 +32,7 @@ _PROMPT = """Convert the PDF page image to clean markdown.
 **Tables:** Full markdown table syntax with alignment.
 **Math:** LaTeX inline $...$ or display $$...$$.
 **Visuals:** Replace with `![<type>: <description of content, labels, trends>](image)`.
+**Only what is on the page:** never write placeholder, sample or illustrative content, and never a number, label or link the page does not show.
 **Code:** Triple backticks with language tag.
 
 Output raw markdown only. No preamble, no commentary, no wrapping code block."""
@@ -67,37 +69,17 @@ class VLMConverter(PDFConverter):
     # ------------------------------------------------------------------
 
     def convert(self, pdf_path: Path) -> str:
-        """Render every page and send each one to the VLM for transcription.
+        """Every page to the VLM, through dbank's pipeline: pages in parallel, each
+        checked against the page's own numbers and table positions where it has a text
+        layer, one retry on a failed check, ``<!-- page N -->`` markers.
 
-        Cancellation is signalled via the ``on_progress`` callback passed at
-        construction time (see :meth:`document_service._progress_handler`):
-        it raises ``InterruptedError`` when the caller's stop_event is set,
-        which bubbles out of this method naturally.
-
-        Returns:
-            Full document as Markdown, pages separated by ``\\n\\n---\\n\\n``.
+        Cancellation arrives through ``on_progress`` (it raises ``InterruptedError``),
+        called after every page.
         """
-        import pymupdf as fitz  # PyMuPDF
+        from .dbank import DbankConverter
 
         self.validate_path(pdf_path)
-        self._build_lane()
-
-        pages: list[str] = []
-
-        with fitz.open(str(pdf_path)) as pdf_document:
-            total = pdf_document.page_count
-            for page_num in range(total):
-                page = pdf_document[page_num]
-                img_b64 = self._render_page_as_b64(page)
-                markdown = self._transcribe_page(img_b64)
-                pages.append(markdown)
-
-                if self._on_progress:
-                    # The progress handler checks stop_event and raises
-                    # InterruptedError when a cancellation is requested.
-                    self._on_progress(page_num + 1, total)
-
-        return "\n\n---\n\n".join(pages)
+        return DbankConverter(vlm_only=True, vlm=self, on_progress=self._on_progress).convert(pdf_path)
 
     # ------------------------------------------------------------------
     # Private helpers
@@ -117,7 +99,12 @@ class VLMConverter(PDFConverter):
         from . import vlm_lane
 
         prompt_text = self._user_prompt if self._user_prompt else _PROMPT
-        content = vlm_lane.client().vision_sync(prompt_text, [img_b64]).strip()
+        # VLM_MEDIA_RESOLUTION (default high): the model reads the page at its high
+        # image resolution — on the Hebrew table bench (20 pages, gemini-3.8-flash) 0
+        # wrong numbers vs 1 at the provider's default, and no slower. "" = provider default.
+        detail = os.getenv("VLM_MEDIA_RESOLUTION", "high").strip().lower() or None
+        extra = {"detail": detail} if detail else {}
+        content = vlm_lane.client().vision_sync(prompt_text, [img_b64], **extra).strip()
         content = re.sub(r"^```(?:markdown)?\n?", "", content)
         content = re.sub(r"\n?```$", "", content)
         return content.strip()

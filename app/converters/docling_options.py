@@ -93,9 +93,29 @@ def pdf_pipeline_options(*, do_ocr: bool, do_table_structure: bool):
     opts = PdfPipelineOptions()
     opts.do_ocr = do_ocr
     opts.do_table_structure = do_table_structure
+    if do_table_structure:
+        # TableFormer FAST: the same table structure as ACCURATE on the Hebrew bench, at
+        # ~2/3 of the time and less memory — the cell TEXT comes from the PDF afterwards
+        # (table_rebuild.py), so ACCURATE's better text has nothing to add.
+        from docling.datamodel.pipeline_options import TableFormerMode
+        opts.table_structure_options.mode = TableFormerMode.FAST
     opts.queue_max_size = queue_max_size()
     threads = cpu_threads()
     if threads:
         opts.accelerator_options = AcceleratorOptions(num_threads=threads,
                                                       device=AcceleratorDevice.CPU)
     return opts
+
+
+def pdf_converter(*, do_ocr: bool, do_table_structure: bool, office: bool = False):
+    """The one place a docling DocumentConverter is built (worker, warm worker, dbank).
+    ``office``: also read Word / PowerPoint / other docling formats, with picture
+    descriptions through our VLM (picture_description.py)."""
+    from docling.datamodel.base_models import InputFormat
+    from docling.document_converter import DocumentConverter, PdfFormatOption
+    formats = {InputFormat.PDF: PdfFormatOption(pipeline_options=pdf_pipeline_options(
+        do_ocr=do_ocr, do_table_structure=do_table_structure))}
+    if office:
+        from .picture_description import office_format_options
+        formats.update(office_format_options())
+    return DocumentConverter(format_options=formats)

@@ -1,7 +1,5 @@
 import zmq
 import socket
-from app.converters.image_ids import annotate_images
-from app.converters.table_compact import compact_tables
 import json
 import os
 import time
@@ -34,6 +32,19 @@ def _read_do_ocr() -> bool:
     handed to the subprocess always agree.
     """
     return os.getenv("DOCLING_DO_OCR", "false").lower() in ("true", "1", "yes")
+
+
+def _page_count(file_path: str, markdown: str) -> int:
+    """Pages of the source: a PDF's own count, else dbank's page markers, else 1.
+    (It was len(markdown) // 2000 — a 1-page table-heavy PDF reported 40 pages.)"""
+    try:
+        import pymupdf
+        with pymupdf.open(file_path) as doc:
+            if doc.is_pdf:
+                return max(1, doc.page_count)
+    except Exception:
+        pass
+    return max(1, markdown.count("<!-- page "))
 
 
 def _read_do_table_structure() -> bool:
@@ -280,24 +291,11 @@ def _convert_job(file_path: str, converter_type: str, do_ocr: bool, result_queue
     try:
         converter_used = converter_type or "docling"
         if converter_type == "docling" or not converter_type:
-            from docling.document_converter import DocumentConverter, PdfFormatOption
-            from docling.datamodel.base_models import InputFormat
-            from app.converters.docling_options import pdf_pipeline_options
-            from app.converters.picture_description import office_format_options
+            from app.converters.docling_options import pdf_converter
 
-            pdf_options = pdf_pipeline_options(do_ocr=do_ocr, do_table_structure=do_table_structure)
-            converter = DocumentConverter(
-                format_options={
-                    InputFormat.PDF: PdfFormatOption(pipeline_options=pdf_options),
-                    **office_format_options(),
-                }
-            )
-            result = converter.convert(file_path)
-            markdown = compact_tables(annotate_images(result.document.export_to_markdown(),
-                                                          result.document))
-            num_pages = result.document.num_pages()
-            doc_name = repr(result.document.name)
-            doc_origin = repr(result.document.origin)
+            converter = pdf_converter(do_ocr=do_ocr, do_table_structure=do_table_structure, office=True)
+            from app.converters import docling_run
+            markdown, num_pages, doc_name, doc_origin = docling_run.convert(converter, file_path)
 
             # Auto-fallback: a broken text layer (e.g. embedded font with no
             # ToUnicode CMap -> glyph garbage) yields markdown with almost no real
@@ -321,28 +319,16 @@ def _convert_job(file_path: str, converter_type: str, do_ocr: bool, result_queue
                 converter_used = "docling+vlm"
                 logger.info("VLM fallback recovered %s (letters=%d)", file_path, _letter_count(markdown))
         else:
-            from app.converters.pymupdf import PyMuPDFConverter
-            from app.converters.markitdown import MarkItDownConverter
-            from app.converters.vlm import VLMConverter
-            from app.converters.dbank import DbankConverter
-            from app.converters.excel import ExcelConverter
-            from app.converters.slides import SlidesConverter
+            import app.converters  # noqa: F401 — registers every converter
+            from app.registry import registry
 
-            converters_map = {
-                "pymupdf": PyMuPDFConverter,
-                "markitdown": MarkItDownConverter,
-                "vlm": VLMConverter,
-                "dbank": DbankConverter,
-                "excel": ExcelConverter,
-                "slides": SlidesConverter,
-            }
-            cls = converters_map.get(converter_type)
+            cls = registry.get_converter(converter_type)
             if not cls:
                 raise ValueError(f"Unknown converter type: {converter_type}")
 
             converter = cls()
             markdown = converter.convert(Path(file_path))
-            num_pages = max(1, len(markdown) // 2000)
+            num_pages = _page_count(file_path, markdown)
             doc_name = str(Path(file_path).name)
             doc_origin = f"converter:{converter_type}"
 
@@ -711,17 +697,9 @@ def _warm_docling_loop(in_q, out_q, do_ocr: bool, do_table_structure: bool,
     if stage_events is not None and pages_done is not None:
         _install_page_progress(stage_events, pages_done)
     try:
-        from docling.document_converter import DocumentConverter, PdfFormatOption
-        from docling.datamodel.base_models import InputFormat
+        from app.converters.docling_options import pdf_converter
 
-        from app.converters.docling_options import pdf_pipeline_options
-        from app.converters.picture_description import office_format_options
-
-        pdf_options = pdf_pipeline_options(do_ocr=do_ocr, do_table_structure=do_table_structure)
-        converter = DocumentConverter(
-            format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=pdf_options),
-                            **office_format_options()}
-        )
+        converter = pdf_converter(do_ocr=do_ocr, do_table_structure=do_table_structure, office=True)
         # Load the models now, before signalling ready (see _write_warmup_pdf).
         _prewarm_convert(converter.convert, "docling")
         out_q.put(("ready", None))
@@ -738,12 +716,8 @@ def _warm_docling_loop(in_q, out_q, do_ocr: bool, do_table_structure: bool,
         file_path, llm_connector = job
         try:
             with vlm_lane.job(llm_connector):
-                result = converter.convert(file_path)
-                markdown = compact_tables(annotate_images(result.document.export_to_markdown(),
-                                                          result.document))
-                num_pages = result.document.num_pages()
-                doc_name = repr(result.document.name)
-                doc_origin = repr(result.document.origin)
+                from app.converters import docling_run
+                markdown, num_pages, doc_name, doc_origin = docling_run.convert(converter, file_path)
                 converter_used = "docling"
                 # Same broken-text-layer → VLM fallback as the cold path.
                 if _vlm_fallback_wanted(file_path, markdown):
@@ -847,22 +821,35 @@ def _await_warm_ready(out_q, proc, name: str):
                 raise Exception(f"Warm {name} worker did not become ready in {warm_timeout}s")
 
 
-class _WarmDoclingWorker:
-    """Manages one long-lived warm docling subprocess (lazy start; restart on
-    timeout, crash, or changed options). Calls are serialized — the daemon
-    processes conversions one at a time."""
+class _WarmWorker:
+    """One long-lived warm subprocess for one converter: lazy start, then restart on a
+    timeout, a stall, a cancel, a memory cut, a crash or — for docling — changed
+    options. Calls are serialized: the child converts one document at a time.
 
-    name = "docling"
+    Subclasses name the module-level loop the child runs (looked up at start, so tests
+    can replace it) and what it is started with."""
+
+    name = ""
+    _loop = ""
 
     def __init__(self) -> None:
         self._ctx = multiprocessing.get_context("spawn")
-        # docling page-handoff counters, created per child in _start (None until then).
-        self.stage_events = self.pages_done = None
         self._proc = None
         self._in = None
         self._out = None
-        self._opts = None  # (do_ocr, do_table_structure) the worker was built with
+        self._opts = None  # what the running child was started with
         self._lock = threading.Lock()
+
+    def _args(self, opts: tuple) -> tuple:
+        """Extra arguments for the loop, after its two queues."""
+        return ()
+
+    def _progress(self):
+        """A shared counter _await_warm_result watches for progress, or None."""
+        return None
+
+    def _job_started(self) -> None:
+        pass
 
     def _kill(self) -> None:
         proc = self._proc
@@ -874,106 +861,121 @@ class _WarmDoclingWorker:
                 proc.kill()
                 proc.join()
 
-    def _start(self, do_ocr: bool, do_table_structure: bool) -> None:
+    def _start(self, opts: tuple = ()) -> None:
         t0 = time.monotonic()
         self._in = self._ctx.Queue()
         self._out = self._ctx.Queue()
-        self.stage_events = self._ctx.Value("q", 0)
-        self.pages_done = self._ctx.Value("q", 0)
-        self._proc = self._ctx.Process(
-            target=_warm_docling_loop,
-            args=(self._in, self._out, do_ocr, do_table_structure,
-                  self.stage_events, self.pages_done),
-            daemon=True,
-        )
+        self._proc = self._ctx.Process(target=globals()[self._loop],
+                                       args=(self._in, self._out, *self._args(opts)), daemon=True)
         self._proc.start()
-        self._opts = (do_ocr, do_table_structure)
-        # Wait for the converter to finish loading models. Bounded generously —
-        # this cold start is paid ONCE (or once per restart), never per job.
+        self._opts = opts
+        # Wait for the models to load. Bounded generously — this cold start is paid
+        # once (or once per restart), never per job.
         try:
-            status = _await_warm_ready(self._out, self._proc, "docling")
+            status = _await_warm_ready(self._out, self._proc, self.name)
         except Exception:
             self._kill()
             raise
         if status[0] != "ready":
             detail = status[1] if len(status) > 1 else status
             self._kill()
-            raise Exception(f"Warm docling worker init failed: {detail}")
-        logger.info("[timing] Warm docling worker ready (ocr=%s, tables=%s, cold start %.1fs)",
-                    do_ocr, do_table_structure, time.monotonic() - t0)
+            raise Exception(f"Warm {self.name} worker init failed: {detail}")
+        # Timed: a cold start is paid by the job that triggered it, so a slow file
+        # right after this line was waiting on the start, not converting.
+        logger.info("[timing] Warm %s worker ready (%scold start %.1fs)", self.name,
+                    f"options {opts}, " if opts else "", time.monotonic() - t0)
 
-    def _ensure(self, do_ocr: bool, do_table_structure: bool) -> None:
-        if (self._proc is None or not self._proc.is_alive()
-                or self._opts != (do_ocr, do_table_structure)):
+    def _ensure(self, opts: tuple = ()) -> None:
+        if self._proc is None or not self._proc.is_alive() or self._opts != opts:
             self._kill()
-            self._start(do_ocr, do_table_structure)
+            self._start(opts)
 
-    def ensure_started(self, do_ocr: bool, do_table_structure: bool) -> None:
-        """Pre-warm at daemon startup so the first real conversion is already fast."""
+    def _convert(self, file_path: str, conversion_id: str, timeout_seconds: int,
+                 llm_connector: dict | None, opts: tuple) -> dict:
         with self._lock:
-            self._ensure(do_ocr, do_table_structure)
-
-    def convert(self, file_path: str, conversion_id: str, do_ocr: bool,
-                do_table_structure: bool, timeout_seconds: int,
-                llm_connector: dict | None = None) -> dict:
-        with self._lock:
-            self._ensure(do_ocr, do_table_structure)
-            if self.pages_done is not None:
-                with self.pages_done.get_lock():
-                    self.pages_done.value = 0      # per job, for the heartbeat
+            self._ensure(opts)
+            self._job_started()
             self._in.put((file_path, llm_connector))
-            item, reason = _await_warm_result(
-                self._out, self._proc, timeout_seconds, conversion_id,
-                progress=self.stage_events)
+            item, reason = _await_warm_result(self._out, self._proc, timeout_seconds,
+                                              conversion_id, progress=self._progress())
             if reason == "cancelled":
                 # Killing the child is the only way to stop docling, and it is the
                 # whole point: the slot goes back to the pool now instead of at the
-                # end of a conversion nobody is waiting for. The cost is the loaded
-                # models dying with it, so the next job on this worker pays a cold
-                # start — cheap against the minutes of conversion reclaimed.
-                logger.info("[%s] Cancelled mid-conversion; killing warm worker",
-                            conversion_id)
+                # end of a conversion nobody is waiting for. The loaded models die
+                # with it, so the next job pays a cold start.
+                logger.info("[%s] Cancelled mid-conversion; killing warm %s worker",
+                            conversion_id, self.name)
                 self._kill()
                 raise ConversionCancelled(f"conversion {conversion_id} was cancelled")
             if reason == "memory":
                 self._kill()
                 raise _memory_cut_error(conversion_id, self.name, item)
             if reason == "stalled":
+                stall = int(float(os.getenv("DOCLING_STALL_SECONDS", "600")))
                 logger.warning("[%s] Conversion stalled: no CPU activity for %ss; "
-                               "restarting worker", conversion_id,
-                               int(float(os.getenv("DOCLING_STALL_SECONDS", "600"))))
+                               "restarting worker", conversion_id, stall)
                 self._kill()
                 raise TimeoutError(
-                    "Conversion stalled: no progress (no CPU activity) for "
-                    f"{int(float(os.getenv('DOCLING_STALL_SECONDS', '600')))}s and was terminated")
+                    f"Conversion stalled: no progress (no CPU activity) for {stall}s and was terminated")
             if reason == "timeout":
-                # Hung conversion: kill the warm worker so it can't wedge the
-                # daemon; the next job respawns it.
-                logger.warning(
-                    "[%s] Warm docling conversion timeout (%ss); restarting worker",
-                    conversion_id, timeout_seconds,
-                )
+                # Hung conversion: kill the warm worker so it can't wedge the daemon;
+                # the next job respawns it.
+                logger.warning("[%s] Warm %s conversion timeout (%ss); restarting worker",
+                               conversion_id, self.name, timeout_seconds)
                 self._kill()
                 raise TimeoutError(
-                    f"Conversion exceeded {timeout_seconds}s timeout and was terminated"
-                )
+                    f"Conversion exceeded {timeout_seconds}s timeout and was terminated")
             if reason == "died":
                 exitcode = self._proc.exitcode if self._proc is not None else None
-                logger.error(
-                    "[%s] Warm docling worker died (exit=%s); restarting worker",
-                    conversion_id, exitcode,
-                )
+                logger.error("[%s] Warm %s worker died (exit=%s); restarting worker",
+                             conversion_id, self.name, exitcode)
                 self._kill()
                 raise Exception(
-                    f"Warm docling worker died (exit={exitcode}) without producing a "
+                    f"Warm {self.name} worker died (exit={exitcode}) without producing a "
                     "result — exit=-9 means it was OOM-killed; raise the container "
-                    "memory limit or use a lighter converter for this document"
-                )
+                    "memory limit or use a lighter converter for this document")
             if self._proc is None or not self._proc.is_alive():
-                self._kill()  # worker died producing this result → clean respawn next time
+                self._kill()  # died producing this result → clean respawn next time
             if item[0] == "error":
                 raise Exception(_job_error(conversion_id, file_path, item))
             return item[1]
+
+
+class _WarmDoclingWorker(_WarmWorker):
+    """The warm docling child; restarted when OCR / table-structure options change.
+    Its page-handoff counters drive the heartbeat and the progress watch."""
+
+    name = "docling"
+    _loop = "_warm_docling_loop"
+
+    def __init__(self) -> None:
+        super().__init__()
+        # docling page-handoff counters, created per child in _args (None until then).
+        self.stage_events = self.pages_done = None
+
+    def _args(self, opts: tuple) -> tuple:
+        self.stage_events = self._ctx.Value("q", 0)
+        self.pages_done = self._ctx.Value("q", 0)
+        return (*opts, self.stage_events, self.pages_done)
+
+    def _progress(self):
+        return self.stage_events
+
+    def _job_started(self) -> None:
+        if self.pages_done is not None:
+            with self.pages_done.get_lock():
+                self.pages_done.value = 0      # per job, for the heartbeat
+
+    def ensure_started(self, do_ocr: bool, do_table_structure: bool) -> None:
+        """Pre-warm at daemon startup so the first real conversion is already fast."""
+        with self._lock:
+            self._ensure((do_ocr, do_table_structure))
+
+    def convert(self, file_path: str, conversion_id: str, do_ocr: bool,
+                do_table_structure: bool, timeout_seconds: int,
+                llm_connector: dict | None = None) -> dict:
+        return self._convert(file_path, conversion_id, timeout_seconds, llm_connector,
+                             (do_ocr, do_table_structure))
 
 
 _WARM_DOCLING = _WarmDoclingWorker()
@@ -1017,7 +1019,7 @@ def _warm_dbank_loop(in_q, out_q) -> None:
                 markdown = converter.convert(Path(file_path))
             reply = ("success", {
                 "markdown": markdown,
-                "num_pages": max(1, len(markdown) // 2000),
+                "num_pages": _page_count(file_path, markdown),
                 "doc_name": str(Path(file_path).name),
                 "doc_origin": "converter:dbank",
                 "converter_used": "dbank",
@@ -1028,102 +1030,15 @@ def _warm_dbank_loop(in_q, out_q) -> None:
         out_q.put(reply)
 
 
-class _WarmDbankWorker:
-    """Manages one long-lived warm dbank subprocess (lazy start; restart on
-    timeout or crash). Calls are serialized — one conversion at a time."""
+class _WarmDbankWorker(_WarmWorker):
+    """The warm dbank child (one DbankConverter: its docling and VLM client stay built)."""
 
     name = "dbank"
-
-    def __init__(self) -> None:
-        self._ctx = multiprocessing.get_context("spawn")
-        self._proc = None
-        self._in = None
-        self._out = None
-        self._lock = threading.Lock()
-
-    def _kill(self) -> None:
-        proc = self._proc
-        self._proc = self._in = self._out = None
-        if proc is not None and proc.is_alive():
-            proc.terminate()
-            proc.join(timeout=5)
-            if proc.is_alive():
-                proc.kill()
-                proc.join()
-
-    def _start(self) -> None:
-        t0 = time.monotonic()
-        self._in = self._ctx.Queue()
-        self._out = self._ctx.Queue()
-        self._proc = self._ctx.Process(target=_warm_dbank_loop, args=(self._in, self._out), daemon=True)
-        self._proc.start()
-        try:
-            status = _await_warm_ready(self._out, self._proc, "dbank")
-        except Exception:
-            self._kill()
-            raise
-        if status[0] != "ready":
-            detail = status[1] if len(status) > 1 else status
-            self._kill()
-            raise Exception(f"Warm dbank worker init failed: {detail}")
-        # Timed: a cold start is paid by the job that triggered it, so a slow file
-        # right after this line was waiting on the start, not converting.
-        logger.info("[timing] Warm dbank worker ready (cold start %.1fs)", time.monotonic() - t0)
-
-    def _ensure(self) -> None:
-        if self._proc is None or not self._proc.is_alive():
-            self._kill()
-            self._start()
+    _loop = "_warm_dbank_loop"
 
     def convert(self, file_path: str, conversion_id: str, timeout_seconds: int,
                 llm_connector: dict | None = None) -> dict:
-        with self._lock:
-            self._ensure()
-            self._in.put((file_path, llm_connector))
-            item, reason = _await_warm_result(
-                self._out, self._proc, timeout_seconds, conversion_id)
-            if reason == "cancelled":
-                logger.info("[%s] Cancelled mid-conversion; killing warm dbank worker",
-                            conversion_id)
-                self._kill()
-                raise ConversionCancelled(f"conversion {conversion_id} was cancelled")
-            if reason == "memory":
-                self._kill()
-                raise _memory_cut_error(conversion_id, self.name, item)
-            if reason == "stalled":
-                logger.warning("[%s] Conversion stalled: no CPU activity for %ss; "
-                               "restarting worker", conversion_id,
-                               int(float(os.getenv("DOCLING_STALL_SECONDS", "600"))))
-                self._kill()
-                raise TimeoutError(
-                    "Conversion stalled: no progress (no CPU activity) for "
-                    f"{int(float(os.getenv('DOCLING_STALL_SECONDS', '600')))}s and was terminated")
-            if reason == "timeout":
-                logger.warning(
-                    "[%s] Warm dbank conversion timeout (%ss); restarting worker",
-                    conversion_id, timeout_seconds,
-                )
-                self._kill()
-                raise TimeoutError(
-                    f"Conversion exceeded {timeout_seconds}s timeout and was terminated"
-                )
-            if reason == "died":
-                exitcode = self._proc.exitcode if self._proc is not None else None
-                logger.error(
-                    "[%s] Warm dbank worker died (exit=%s); restarting worker",
-                    conversion_id, exitcode,
-                )
-                self._kill()
-                raise Exception(
-                    f"Warm dbank worker died (exit={exitcode}) without producing a "
-                    "result — exit=-9 means it was OOM-killed; raise the container "
-                    "memory limit or use a lighter converter for this document"
-                )
-            if self._proc is None or not self._proc.is_alive():
-                self._kill()
-            if item[0] == "error":
-                raise Exception(_job_error(conversion_id, file_path, item))
-            return item[1]
+        return self._convert(file_path, conversion_id, timeout_seconds, llm_connector, ())
 
 
 _WARM_DBANK = _WarmDbankWorker()

@@ -28,7 +28,9 @@ def test_page_call_passes_no_generation_settings():
 
     with patch("app.converters.vlm_lane.client", return_value=Client()):
         assert vlm.VLMConverter()._transcribe_page("img") == "page"
-    assert seen == {}
+    # only the image's media resolution (VLM_MEDIA_RESOLUTION, default high) — a request
+    # option, not a sampling setting: temperature & co stay the shared layer's
+    assert seen == {"detail": "high"}
 
 
 def test_the_converter_has_no_settings_of_its_own():

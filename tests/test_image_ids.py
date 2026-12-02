@@ -44,3 +44,11 @@ def test_counts_that_disagree_leave_the_markdown_alone():
 def test_markdown_without_images_is_untouched():
     doc = DoclingDocument(name="t")
     assert annotate_images("# title\n\ntext", doc) == "# title\n\ntext"
+
+
+def test_one_page_of_a_multi_page_document_matches_that_pages_pictures():
+    # dbank converts pages in batches and exports them one by one
+    doc = _doc([1, 2])
+    md = annotate_images(doc.export_to_markdown(page_no=2), doc, page=2)
+    tags = [parse_image_tag(m.group(1)) for m in IMAGE_TAG.finditer(md)]
+    assert [t["id"] for t in tags] == ["p2-i1"]

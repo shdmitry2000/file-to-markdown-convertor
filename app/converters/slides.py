@@ -58,7 +58,7 @@ _SLIDE_PROMPT = """This is one slide from a presentation. Convert it to markdown
 - Start with the slide title as a `##` heading.
 - Transcribe ALL visible text exactly (Hebrew right-to-left text must be written as readable Hebrew words in the correct order). Keep bullets as markdown lists, tables as markdown tables.
 - For every chart, diagram, map, photo or infographic, add a short paragraph in the SAME language as the slide describing what it shows: what entities/labels/numbers/trends it contains and the message it conveys.
-- Do not invent numbers that are not on the slide.
+- Do not invent numbers that are not on the slide, and never write placeholder, sample or illustrative content (no "placeholder image", no example sizes or links).
 
 Output raw markdown only, no preamble, no code fence."""
 

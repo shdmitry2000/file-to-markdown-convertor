@@ -36,11 +36,13 @@ def test_vlm_converter_success(sample_pdf):
     client = MagicMock()
     client.vision_sync.return_value = "```markdown\n# Test Document\n\nConverted using VLM\n```"
     with patch("app.converters.vlm_lane.client", return_value=client):
-        with patch('fitz.open') as mock_fitz_open:
+        with patch("app.converters.dbank.fitz.open") as mock_fitz_open:
             mock_pdf = MagicMock()
             mock_fitz_open.return_value.__enter__.return_value = mock_pdf
             mock_pdf.page_count = 1
             mock_page = MagicMock()
+            mock_page.get_text.return_value = ""  # no text layer: straight to the VLM
+            mock_page.get_image_info.return_value = []
             mock_pdf.__getitem__.return_value = mock_page
 
             mock_pixmap = MagicMock()
@@ -49,4 +51,5 @@ def test_vlm_converter_success(sample_pdf):
 
             result = VLMConverter().convert(sample_pdf)
 
-            assert result == "# Test Document\n\nConverted using VLM"
+            # through dbank's VLM path: page-marked like every dbank page
+            assert result == "<!-- page 1 -->\n\n# Test Document\n\nConverted using VLM"

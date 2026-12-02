@@ -136,6 +136,11 @@ CATALOGUE: dict[str, tuple[str, int]] = {
     "memory.updated": ("data", W),
     "memory.forgotten": ("data", W),
     "memory.graph_rebuilt": ("data", W),
+    # Private memory (memory template): the space admin acting on other users' memories,
+    # and a user's memories deleted when they leave the space or are deleted.
+    "memory.private.admin_listed": ("data", W),
+    "memory.private.admin_forgotten": ("data", W),
+    "memory.private.owner_forgotten": ("data", W),
     "object.action": ("data", W),
     "object.exported": ("data", W),
     "eval.run_started": ("data", W),

@@ -28,7 +28,7 @@ class _Client:
         self.calls = 0
 
     @resilient_sync
-    def vision_sync(self, prompt, images):
+    def vision_sync(self, prompt, images, **kw):
         self.calls += 1
         out = self.outcomes.pop(0)
         if isinstance(out, Exception):

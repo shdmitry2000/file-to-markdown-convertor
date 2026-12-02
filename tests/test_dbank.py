@@ -48,7 +48,6 @@ def _run(pages, docling_ret, vlm_outputs=None):
         vlm.transcribe_page.side_effect = list(vlm_outputs)
     with patch("app.converters.dbank.fitz.open", return_value=_fake_doc(pages)), \
          patch.object(DbankConverter, "validate_path", return_value=None), \
-         patch.object(DbankConverter, "_write_page", return_value=Path("/tmp/_x.pdf")), \
          patch.object(DbankConverter, "_render", return_value="IMG_B64"), \
          patch.object(conv, "_docling_convert", return_value=docling_ret) as dmock, \
          patch.object(conv, "_ensure_vlm", side_effect=lambda: setattr(conv, "_vlm", vlm)):
@@ -147,9 +146,9 @@ def test_lost_characters_route_to_vlm():
     # "6" -> "�"); the word checks pass, so the page needs its own check.
     page = PROSE + " לא תפחת מ-10 ימי עסקים רצופים, ולגבי שאר בעלי התפקידים לא תפחת מ-6 ימי עסקים"
     lost = PROSE + " לא תפחת מ � 1� ימי עסקים רצופים � ולגבי שאר בעלי התפקידים לא תפחת מ � � ימי עסקים"
-    _, d, vlm = _run([_page(page)], (lost, 0))
+    _, d, vlm = _run([_page(page, rawdict=_glyphs((page, 10)))], (lost, 0))
     assert d.called and vlm.transcribe_page.call_count == 1
-    _, d, vlm = _run([_page(page)], (page, 0))
+    _, d, vlm = _run([_page(page, rawdict=_glyphs((page, 10)))], (page, 0))
     assert d.called and not vlm.transcribe_page.called
 
 
@@ -293,7 +292,6 @@ def test_a_failed_page_is_asked_once_more():
 
     with patch("app.converters.dbank.fitz.open", return_value=_fake_doc([_page(HEB, rawdict=GRID)])), \
          patch.object(DbankConverter, "validate_path", return_value=None), \
-         patch.object(DbankConverter, "_write_page", return_value=Path("/tmp/_x.pdf")), \
          patch.object(DbankConverter, "_render", return_value="IMG_B64"), \
          patch.object(conv, "_docling_convert", return_value=(HEB, 1)), \
          patch.object(conv, "_ensure_vlm", side_effect=ensure):
@@ -313,10 +311,98 @@ def test_a_daily_cap_on_one_page_cancels_the_queued_pages():
     pages = [_page("", image=True) for _ in range(20)]
     with patch("app.converters.dbank.fitz.open", return_value=_fake_doc(pages)), \
          patch.object(DbankConverter, "validate_path", return_value=None), \
-         patch.object(DbankConverter, "_write_page", return_value=Path("/tmp/_x.pdf")), \
          patch.object(DbankConverter, "_render", return_value="IMG_B64"), \
          patch.object(conv, "_docling_convert", return_value=("", 0)), \
          patch.object(conv, "_ensure_vlm", side_effect=lambda: setattr(conv, "_vlm", vlm)), \
          pytest.raises(LLMDailyLimitError):
         conv.convert(Path("/tmp/whatever.pdf"))
     assert vlm.transcribe_page.call_count < 5, vlm.transcribe_page.call_count
+
+
+# -- dbank v2: defaults, vlm_only, the checked empty-answer fallback ---------------
+
+def test_v2_checks_are_on_by_default_and_env_turns_them_off(monkeypatch):
+    monkeypatch.delenv("DBANK_TABLES_FIRST", raising=False)
+    monkeypatch.delenv("DBANK_PROSE_NUMBER_CHECK", raising=False)
+    conv = DbankConverter()
+    assert conv._tables_first and conv._prose_number_check
+    monkeypatch.setenv("DBANK_TABLES_FIRST", "0")
+    monkeypatch.setenv("DBANK_PROSE_NUMBER_CHECK", "false")
+    conv = DbankConverter()
+    assert not conv._tables_first and not conv._prose_number_check
+
+
+def test_vlm_only_sends_every_page_to_the_vlm():
+    conv = DbankConverter(vlm_only=True)
+    vlm = MagicMock()
+    vlm.transcribe_page.return_value = HEB
+    with patch("app.converters.dbank.fitz.open", return_value=_fake_doc([_page(PROSE), _page(HEB)])), \
+         patch.object(DbankConverter, "validate_path", return_value=None), \
+         patch.object(DbankConverter, "_render", return_value="IMG_B64"), \
+         patch.object(conv, "_docling_convert") as dmock, \
+         patch.object(conv, "_ensure_vlm", side_effect=lambda: setattr(conv, "_vlm", vlm)):
+        out = conv.convert(Path("/tmp/whatever.pdf"))
+    assert vlm.transcribe_page.call_count == 2 and not dmock.called
+    assert "<!-- page 1 -->" in out and "<!-- page 2 -->" in out
+
+
+def test_empty_vlm_answer_marks_docling_numbers_the_page_does_not_have():
+    # the page says 2014; docling's text layer copy reads '4 201'
+    page = PROSE + " התשע\"ד-2014"
+    docling = PROSE + " התשע\"ד - 4 201"
+    out, _, _ = _run([_page(page, rawdict=_glyphs((page, 10)))], (docling, 1), vlm_outputs=["", ""])
+    assert docling in out and "numbers not verified against the page: 201" in out
+
+
+# -- the CPU pass and the VLM calls overlap -------------------------------------------
+
+def _overlap_run(transcribe, docling):
+    """page 1 is an image page (straight to the VLM), pages 2-4 prose (docling)."""
+    pages = [_page("", image=True)] + [_page(PROSE) for _ in range(3)]
+    conv = DbankConverter()
+    vlm = MagicMock()
+    vlm.transcribe_page.side_effect = transcribe
+    with patch("app.converters.dbank.fitz.open", return_value=_fake_doc(pages)), \
+         patch.object(DbankConverter, "validate_path", return_value=None), \
+         patch.object(DbankConverter, "_render", return_value="IMG_B64"), \
+         patch.object(conv, "_docling_convert", side_effect=docling) as dmock, \
+         patch.object(conv, "_ensure_vlm", side_effect=lambda: setattr(conv, "_vlm", vlm)):
+        return conv.convert(Path("/tmp/whatever.pdf")), dmock
+
+
+def test_a_vlm_call_runs_while_docling_converts_later_pages():
+    import threading
+    started, seen = threading.Event(), []
+
+    def transcribe(_img):
+        started.set()
+        return HEB
+
+    def docling(*_a, **_k):
+        seen.append(started.wait(timeout=5))  # sequential phases would never see it
+        return (PROSE, 0)
+
+    out, _ = _overlap_run(transcribe, docling)
+    assert seen == [True, True, True]
+    assert out.index("<!-- page 1 -->") < out.index("<!-- page 2 -->")  # order kept
+
+
+def test_a_failed_vlm_call_stops_the_cpu_pass():
+    import threading
+    failed = threading.Event()
+
+    def transcribe(_img):
+        failed.set()
+        raise RuntimeError("model down")
+
+    def docling(*_a, **_k):
+        failed.wait(timeout=5)
+        import time
+        time.sleep(0.05)  # let the future record its exception
+        calls.append(1)
+        return (PROSE, 0)
+
+    calls = []
+    with pytest.raises(RuntimeError, match="model down"):
+        _overlap_run(transcribe, docling)
+    assert len(calls) < 3, "the pass went on converting after a page call failed"

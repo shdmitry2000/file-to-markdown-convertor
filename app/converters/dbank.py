@@ -49,7 +49,6 @@ from __future__ import annotations
 import logging
 import os
 import re
-import tempfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Optional
@@ -58,7 +57,7 @@ import pymupdf as fitz  # `fitz` is the deprecated alias for the same module
 
 from app.registry import register_converter
 from .base import PDFConverter
-from .number_check import not_on_page, numbers, numeric_runs
+from .number_check import not_on_page, not_verbatim, numbers, numeric_runs
 from .table_check import misplaced
 
 logger = logging.getLogger(__name__)
@@ -86,6 +85,11 @@ _PAGE_SEP = "\n\n---\n\n"
 # pages leave gaps, so counting separators cannot recover page numbers; templates use
 # the marker for citations and to align the text with an outline built from the PDF.
 _PAGE_MARK = "<!-- page {} -->"
+
+
+def _env_on(name: str) -> bool:
+    """An on-by-default switch: only "0" / "false" / "off" turn it off."""
+    return os.getenv(name, "").strip().lower() not in ("0", "false", "off")
 
 
 def _heb_word_count(text: str) -> int:
@@ -143,39 +147,74 @@ class DbankConverter(PDFConverter):
         precision_min: float = _PRECISION_MIN,
         scanned_max_chars: int = _SCANNED_MAX_CHARS,
         vlm_concurrency: Optional[int] = None,
+        tables_first: Optional[bool] = None,
+        prose_number_check: Optional[bool] = None,
+        vlm_only: bool = False,
+        vlm=None,
+        on_progress=None,
     ) -> None:
+        # tables_first: a page with a table is first tried WITHOUT the VLM — TableFormer's
+        # structure, each cell re-read from the PDF (table_rebuild.py) — and kept only if
+        # every number is the page's own, digit for digit, and in its own row/column;
+        # otherwise the VLM transcribes it. Hebrew bench: 0 wrong numbers, ~65% of table
+        # pages without a model call. DBANK_TABLES_FIRST=0 turns it off.
+        self._tables_first = _env_on("DBANK_TABLES_FIRST") if tables_first is None else tables_first
+        # prose_number_check: a docling prose page whose numbers are not the page's own
+        # (the text layer stores Hebrew-page digit groups reversed: '4 201' for 2014) goes
+        # to the VLM. DBANK_PROSE_NUMBER_CHECK=0 turns it off.
+        self._prose_number_check = (_env_on("DBANK_PROSE_NUMBER_CHECK")
+                                    if prose_number_check is None else prose_number_check)
+        # vlm_only: every page to the VLM (the `vlm` converter, docling's unreadable-PDF
+        # fallback), with the same parallel calls and number / table checks.
+        self._vlm_only = vlm_only
+        # on_progress(done, total) after each VLM page: a heartbeat for the stall watch,
+        # and how a cancellation arrives (it raises InterruptedError).
+        self._on_progress = on_progress
         self._completeness_min = completeness_min
         self._precision_min = precision_min
         self._scanned_max_chars = scanned_max_chars
         # None = LLM_MAX_CONCURRENCY: every page call takes one of its slots anyway.
         self._vlm_concurrency = vlm_concurrency
         self._docling = None
-        self._vlm = None
+        # docling converts DOCLING_BATCH_PAGES pages per call (page_range) and the
+        # pages are served from that batch: per-call setup was ~0.2-0.3 s per page on one
+        # CPU (60 pages: 57 s one by one, 47 s in 20s, 40 s at once), while a batch keeps
+        # memory bounded where a whole 224-page document would not.
+        from .docling_run import batch_pages
+        self._batch_pages = batch_pages()
+        self._batch = None     # (pdf path, first page, last page) of _last_doc
+        self._last_doc = None  # the DoclingDocument of the current batch
+        self._vlm = vlm  # a VLMConverter (its prompt); None: built on first use
 
     # -- lazily-built, reused engines --------------------------------------
 
     def _docling_convert(self, pdf_path: str, page: int | None = None) -> tuple[str, int]:
-        """Convert one page and report how many table regions docling detected.
+        """One page of ``pdf_path`` (1-based; None = 1) through docling, and how many
+        table regions docling found on it: ``(markdown, n_tables)``.
 
-        Returns ``(markdown, n_tables)``. do_table_structure stays False: the
-        layout model still populates ``document.tables`` (detection), and we send
-        table pages to the VLM anyway, so paying for TableFormer cell parsing
-        would be wasted 2–4s/page.
+        docling converts the batch of pages around it once (page_range) and later pages
+        come from that batch. With tables_first, TableFormer (FAST) structures the batch's
+        tables and every cell is re-read from the PDF as the batch loads; without it the
+        layout model still detects tables and those pages go to the VLM.
         """
-        if self._docling is None:
-            from docling.document_converter import DocumentConverter, PdfFormatOption
-            from docling.datamodel.base_models import InputFormat
-            from .docling_options import pdf_pipeline_options
-
-            # Threads follow the container's CPU limit (DOCLING_CPU_THREADS overrides).
-            opts = pdf_pipeline_options(do_ocr=False, do_table_structure=False)
-            self._docling = DocumentConverter(
-                format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=opts)}
-            )
-        doc = self._docling.convert(pdf_path).document
+        page = page or 1
+        if self._batch is None or self._batch[0] != pdf_path or not self._batch[1] <= page <= self._batch[2]:
+            if self._docling is None:
+                from .docling_options import pdf_converter
+                # Threads follow the container's CPU limit (DOCLING_CPU_THREADS overrides).
+                self._docling = pdf_converter(do_ocr=False, do_table_structure=self._tables_first)
+            with fitz.open(pdf_path) as pdf:
+                last = min(page + self._batch_pages - 1, pdf.page_count)
+                self._last_doc = None  # the previous batch goes before the next one loads
+                doc = self._docling.convert(pdf_path, page_range=(page, last)).document
+                if self._tables_first and doc.tables:
+                    from .table_rebuild import rebuild
+                    rebuild(doc, pdf)
+            self._batch, self._last_doc = (pdf_path, page, last), doc
+        doc = self._last_doc
         from .image_ids import annotate_images
-        # One page at a time: docling sees page 1, the caller knows the real one.
-        return annotate_images(doc.export_to_markdown(), doc, page=page), len(getattr(doc, "tables", []) or [])
+        md = annotate_images(doc.export_to_markdown(page_no=page), doc, page=page)
+        return md, sum(1 for t in getattr(doc, "tables", []) or [] if t.prov and t.prov[0].page_no == page)
 
     def _ensure_vlm(self) -> None:
         if self._vlm is None:
@@ -210,16 +249,6 @@ class DbankConverter(PDFConverter):
         except Exception:
             return False
         return False
-
-    @staticmethod
-    def _write_page(doc, index: int) -> Path:
-        sub = fitz.open()
-        sub.insert_pdf(doc, from_page=index, to_page=index)
-        fd, name = tempfile.mkstemp(suffix=f"_dbank_p{index}.pdf")
-        os.close(fd)
-        sub.save(name)
-        sub.close()
-        return Path(name)
 
     def _transcribe_checked(self, img_b64: str, runs, page_index: int) -> str:
         """Transcribe a page; if it has numbers the page does not, or numbers in the
@@ -257,118 +286,177 @@ class DbankConverter(PDFConverter):
             notes.append(f"<!-- dbank: table cells not where the page has them: {shown} -->")
         return md + "\n\n" + "\n".join(notes)
 
+    def _tables_checked(self, page, page_index: int, text: str) -> Optional[str]:
+        """The page from TableFormer with every cell re-read from the PDF, or None when
+        any check fails (the caller then sends the page to the VLM): a number not on the
+        page, a number off its row/column, no number anchored at all, or text dropped /
+        scrambled as for a prose page."""
+        from .image_ids import annotate_images
+        doc = self._last_doc
+        if doc is None:  # nothing structured to rebuild: the VLM transcribes the page
+            return None
+        # the batch's cells were re-read from the PDF as it loaded (_docling_convert)
+        md = annotate_images(doc.export_to_markdown(page_no=page_index + 1), doc, page=page_index + 1)
+        runs = numeric_runs(page)
+        bad = not_on_page(md, numbers("\n".join(t for t, _x, _y in runs)))
+        checked, cells = misplaced(md, runs)
+        broken = not_verbatim(md, runs)
+        ref_words = _heb_word_count(text)
+        ok = (not bad and not cells and not broken and checked > 0
+              and (not ref_words or _heb_word_count(md) >= self._completeness_min * ref_words)
+              and _word_precision(md, text) >= self._precision_min)
+        logger.info("dbank: page %d tables %s (numbers checked %d, not on page %d, off place %d, "
+                    "not verbatim %d)", page_index, "kept without VLM" if ok else "-> VLM", checked,
+                    len(bad), len(cells), len(broken))
+        return md if ok else None
+
     # -- PDFConverter interface --------------------------------------------
 
     def convert(self, pdf_path: Path) -> str:
         self.validate_path(pdf_path)
 
         # Each kept page becomes ["md", text, page] (final) or
-        # ["vlm", img_b64, ref, page, docling_md] (docling_md: kept if the VLM answers
-        # empty; None for pages docling never saw)
-        # (pending parallel transcription; ref = the page's numbers to check the
-        # transcription against, None when there is nothing to check). Order is
-        # preserved for the final join.
+        # ["vlm", None, runs, page, docling_md] while its VLM call runs (runs: the page's
+        # numbers to check the transcription against, None when there is nothing to
+        # check; docling_md: kept if the VLM answers empty, None for pages docling never
+        # saw). Order is preserved for the final join.
         slots: list[list] = []
         blank: list[int] = []
-        n_docling = 0
+        counts = {"docling": 0, "tables": 0}
+        # Pages that need the VLM are sent the moment the CPU pass decides so, and the pass
+        # goes on (docling, TableFormer, rendering) while they are on the network: a
+        # document takes max(CPU, network) instead of their sum. fitz and docling stay on
+        # this thread; the pool threads only make the calls. A slot holds no image: the
+        # image lives as long as its call.
+        pool: dict = {"ex": None, "workers": 0}
+        futs: dict = {}
+
+        def add_vlm(img_b64, runs, page_i, docling_md):
+            if pool["ex"] is None:
+                self._ensure_vlm()
+                from shared.llm_factory.core.resilience import max_concurrency
+                pool["workers"] = self._vlm_concurrency or max_concurrency()
+                pool["ex"] = ThreadPoolExecutor(max_workers=pool["workers"])
+            slots.append(["vlm", None, runs, page_i, docling_md])
+            futs[pool["ex"].submit(self._transcribe_checked, img_b64, runs, page_i)] = len(slots) - 1
 
         with fitz.open(str(pdf_path)) as doc:
             total = doc.page_count
-
-            # Scanned-doc guard: routing and the completeness guard both read the
-            # text layer, so a scanned PDF (no text layer) would have every page
-            # skipped as blank. Detect a near-empty text layer
-            # up-front and route every page to the VLM (which reads the rendered image).
-            avg_text = (sum(len(doc[i].get_text().strip()) for i in range(total)) / total
-                        ) if total else 0.0
-            scanned = avg_text < self._scanned_max_chars
-            if scanned:
-                logger.warning(
-                    "dbank %s: near-empty text layer (avg %.0f chars/page) — treating as "
-                    "scanned, routing all %d pages to VLM", pdf_path.name, avg_text, total,
-                )
-
-            # Phase 1 (serial, CPU): docling detection + prose, render VLM-bound
-            # pages. fitz/docling run on the main thread only.
-            for i in range(total):
-                page = doc[i]
-                text = page.get_text()
-
-                if (scanned or self._has_significant_image(page)
-                        or _control_ratio(text) >= _UNREADABLE_CTRL_RATIO):
-                    # No check: a scanned page has no text layer, figures in an
-                    # image page carry numbers the text layer does not have, and an
-                    # unreadable text layer has no trustworthy numbers.
-                    slots.append(["vlm", self._render(page), None, i, None])
-                    continue
-
-                if not text.strip():
-                    blank.append(i)
-                    continue
-
-                tmp = self._write_page(doc, i)
-                try:
-                    md, n_tables = self._docling_convert(str(tmp), page=i + 1)
-                finally:
-                    tmp.unlink(missing_ok=True)
-
-                if n_tables > 0:
-                    slots.append(["vlm", self._render(page), numeric_runs(page), i, md])
-                    continue
-
-                ref_words = _heb_word_count(text)
-                if ref_words and _heb_word_count(md) < self._completeness_min * ref_words:
-                    logger.warning(
-                        "dbank: docling dropped text on page %d (%d/%d Hebrew words) "
-                        "— VLM fallback", i, _heb_word_count(md), ref_words,
-                    )
-                    slots.append(["vlm", self._render(page), numeric_runs(page), i, md])
-                elif (lost := md.count("\ufffd") - text.count("\ufffd")) > _LOST_CHARS_MAX:
-                    logger.warning(
-                        "dbank: docling lost %d characters on page %d (U+FFFD where the "
-                        "text layer has them) — VLM fallback", lost, i,
-                    )
-                    slots.append(["vlm", self._render(page), numeric_runs(page), i, md])
-                elif (precision := _word_precision(md, text)) < self._precision_min:
-                    logger.warning(
-                        "dbank: docling scrambled words on page %d (%.0f%% found on the "
-                        "page) — VLM fallback", i, precision * 100,
-                    )
-                    slots.append(["vlm", self._render(page), numeric_runs(page), i, md])
-                else:
-                    slots.append(["md", md, i])
-                    n_docling += 1
-
-            # Phase 2 (parallel, network): transcribe every VLM-bound page at once.
-            vlm_slots = [k for k, s in enumerate(slots) if s[0] == "vlm"]
-            if vlm_slots:
-                self._ensure_vlm()
-                from shared.llm_factory.core.resilience import max_concurrency
-                workers = min(self._vlm_concurrency or max_concurrency(), len(vlm_slots))
-                with ThreadPoolExecutor(max_workers=workers) as ex:
-                    futs = {ex.submit(self._transcribe_checked, *slots[k][1:4]): k
-                            for k in vlm_slots}
-                    for fut in as_completed(futs):
-                        k = futs[fut]
-                        try:
-                            md = fut.result()
-                        except BaseException:
-                            # One failed page fails the document: drop the queued pages
-                            # rather than let each wait out a busy model (180 s) first.
-                            ex.shutdown(wait=False, cancel_futures=True)
-                            raise
-                        page_i, docling_md = slots[k][3], slots[k][4]
-                        if not md.strip():
-                            logger.warning(
-                                "dbank: VLM returned nothing for page %d — %s", page_i,
-                                "keeping docling's text" if docling_md else "page left empty",
-                            )
-                            md = docling_md or ""
-                        slots[k] = ["md", md, page_i]
+            try:
+                self._route_pages(doc, pdf_path, slots, blank, counts, add_vlm, futs)
+                self._collect(futs, slots)
+            except BaseException:
+                # A failed page, a cancel or a docling error fails the document: drop the
+                # queued calls rather than let each wait out a busy model first.
+                if pool["ex"] is not None:
+                    pool["ex"].shutdown(wait=False, cancel_futures=True)
+                raise
+            if pool["ex"] is not None:
+                pool["ex"].shutdown(wait=True)
 
         logger.info(
-            "dbank %s: %d pages -> %d docling, %d vlm (x%d), %d blank skipped%s",
-            pdf_path.name, total, n_docling, len(vlm_slots), workers if vlm_slots else 0,
+            "dbank %s: %d pages -> %d docling, %d tables without VLM, %d vlm (x%d), %d blank skipped%s",
+            pdf_path.name, total, counts["docling"], counts["tables"], len(futs), pool["workers"],
             len(blank), f" {blank[:30]}" if blank else "",
         )
         return _PAGE_SEP.join(f"{_PAGE_MARK.format(s[2] + 1)}\n\n{s[1]}" for s in slots)
+
+    def _route_pages(self, doc, pdf_path, slots, blank, counts, add_vlm, futs) -> None:
+        """The CPU pass, page by page on this thread: docling prose, a checked table page,
+        or the VLM (``add_vlm`` sends the call at once)."""
+        total = doc.page_count
+        # Scanned-doc guard: routing and the completeness guard both read the text layer,
+        # so a scanned PDF (no text layer) would have every page skipped as blank. Detect
+        # a near-empty text layer up-front and route every page to the VLM.
+        avg_text = (sum(len(doc[i].get_text().strip()) for i in range(total)) / total) if total else 0.0
+        scanned = avg_text < self._scanned_max_chars
+        if scanned:
+            logger.warning(
+                "dbank %s: near-empty text layer (avg %.0f chars/page) — treating as "
+                "scanned, routing all %d pages to VLM", pdf_path.name, avg_text, total,
+            )
+
+        for i in range(total):
+            # A page call that already failed fails the document now, not after the pass.
+            if (bad := next((f for f in futs if f.done() and not f.cancelled() and f.exception()), None)):
+                bad.result()
+            page = doc[i]
+            text = page.get_text()
+
+            if (scanned or self._has_significant_image(page)
+                    or _control_ratio(text) >= _UNREADABLE_CTRL_RATIO):
+                # No check: a scanned page has no text layer, figures in an image page
+                # carry numbers the text layer does not have, and an unreadable text
+                # layer has no trustworthy numbers.
+                add_vlm(self._render(page), None, i, None)
+                continue
+
+            if self._vlm_only:
+                add_vlm(self._render(page), numeric_runs(page) if text.strip() else None, i, None)
+                continue
+
+            if not text.strip():
+                blank.append(i)
+                continue
+
+            md, n_tables = self._docling_convert(str(pdf_path), page=i + 1)
+
+            if n_tables > 0 and self._tables_first and (tf := self._tables_checked(page, i, text)):
+                slots.append(["md", tf, i])
+                counts["tables"] += 1
+                continue
+            if n_tables > 0:
+                add_vlm(self._render(page), numeric_runs(page), i, md)
+                continue
+
+            ref_words = _heb_word_count(text)
+            if ref_words and _heb_word_count(md) < self._completeness_min * ref_words:
+                logger.warning(
+                    "dbank: docling dropped text on page %d (%d/%d Hebrew words) "
+                    "— VLM fallback", i, _heb_word_count(md), ref_words,
+                )
+                add_vlm(self._render(page), numeric_runs(page), i, md)
+            elif (lost := md.count("\ufffd") - text.count("\ufffd")) > _LOST_CHARS_MAX:
+                logger.warning(
+                    "dbank: docling lost %d characters on page %d (U+FFFD where the "
+                    "text layer has them) — VLM fallback", lost, i,
+                )
+                add_vlm(self._render(page), numeric_runs(page), i, md)
+            elif self._prose_number_check and (broken := not_verbatim(md, numeric_runs(page))):
+                logger.warning(
+                    "dbank: docling wrote numbers the page does not have on page %d (%s) "
+                    "— VLM fallback", i, ", ".join(broken[:10]),
+                )
+                add_vlm(self._render(page), numeric_runs(page), i, md)
+            elif (precision := _word_precision(md, text)) < self._precision_min:
+                logger.warning(
+                    "dbank: docling scrambled words on page %d (%.0f%% found on the "
+                    "page) — VLM fallback", i, precision * 100,
+                )
+                add_vlm(self._render(page), numeric_runs(page), i, md)
+            else:
+                slots.append(["md", md, i])
+                counts["docling"] += 1
+
+    def _collect(self, futs, slots) -> None:
+        """Wait for the page calls, in the order they finish, and fill their slots."""
+        for done, fut in enumerate(as_completed(futs), 1):
+            k = futs[fut]
+            md = fut.result()
+            if self._on_progress:
+                self._on_progress(done, len(futs))
+            runs, page_i, docling_md = slots[k][2], slots[k][3], slots[k][4]
+            if not md.strip():
+                logger.warning(
+                    "dbank: VLM returned nothing for page %d — %s", page_i,
+                    "keeping docling's text" if docling_md else "page left empty",
+                )
+                md = docling_md or ""
+                if md and runs and (broken := not_verbatim(md, runs)):
+                    # Kept (an empty page loses more), but marked and logged: these
+                    # numbers are not the page's own.
+                    shown = ", ".join(broken[:20])
+                    logger.warning("dbank: page %d docling text has numbers not on the page: %s",
+                                   page_i, shown)
+                    md += f"\n\n<!-- dbank: numbers not verified against the page: {shown} -->"
+            slots[k] = ["md", md, page_i]

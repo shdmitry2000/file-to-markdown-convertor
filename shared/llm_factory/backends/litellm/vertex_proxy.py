@@ -404,8 +404,10 @@ class VertexProxyClient:
         system: str = "",
         max_tokens: int | None = None,
         temperature: float | None = None,
+        detail: str | None = None,
     ) -> str:
         """Blocking multimodal completion: prompt + base64 PNG page image(s) -> text.
+        ``detail``: the image's media resolution, as ``LiteLLMClient.vision_sync``.
 
         The proxy-lane twin of ``LiteLLMClient.vision_sync``, which the PDF
         converters (vlm, dbank, slides) call from worker threads. Without it the
@@ -427,8 +429,9 @@ class VertexProxyClient:
             prompt, system,
             generation=GenerationParams(temperature=temperature, max_tokens=max_tokens),
         )
+        resolution = {"mediaResolution": {"level": f"MEDIA_RESOLUTION_{detail.upper()}"}} if detail else {}
         payload["contents"][-1]["parts"].extend(
-            {"inlineData": {"mimeType": "image/png", "data": b64}} for b64 in images_b64
+            {"inlineData": {"mimeType": "image/png", "data": b64}, **resolution} for b64 in images_b64
         )
 
         with httpx.Client(verify=config.tls_verify(), timeout=_generation.request_timeout()) as client:

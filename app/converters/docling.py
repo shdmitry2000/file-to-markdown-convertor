@@ -31,23 +31,9 @@ class DoclingConverter(PDFConverter):
     """
 
     def convert(self, pdf_path: Path) -> str:
-        from docling.document_converter import DocumentConverter, PdfFormatOption
-        from docling.datamodel.base_models import InputFormat
-        from .docling_options import pdf_pipeline_options
-        
+        from . import docling_run
+        from .docling_options import pdf_converter
+
         self.validate_path(pdf_path)
-        
-        # Configure PDF pipeline with OCR explicitly disabled
-        # We use VLM for image/picture conversion instead
-        pdf_options = pdf_pipeline_options(do_ocr=False, do_table_structure=True)  # No OCR - text extraction only
-        
-        converter = DocumentConverter(
-            format_options={
-                InputFormat.PDF: PdfFormatOption(pipeline_options=pdf_options)
-            }
-        )
-        
-        result = converter.convert(str(pdf_path))
-        from .image_ids import annotate_images
-        from .table_compact import compact_tables
-        return compact_tables(annotate_images(result.document.export_to_markdown(), result.document))
+        # OCR off: scanned pages and pictures are the VLM's (dbank / vlm converters).
+        return docling_run.convert(pdf_converter(do_ocr=False, do_table_structure=True), pdf_path)[0]

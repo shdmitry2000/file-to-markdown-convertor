@@ -23,11 +23,11 @@ curl http://localhost:8000/health
 # Should return: {"status":"healthy","service":"markdown-api"}
 ```
 
-### Step 3: Test with 439.pdf
+### Step 3: Run the tests
 
 ```bash
 cd file-to-markdown-convertor
-./test_real_pdfs.sh
+uv run --extra test pytest tests      # unit + converter tests (TESTING.md)
 ```
 
 Expected output:
@@ -117,32 +117,21 @@ rag-template:
 
 When you ingest PDFs in rag-template, they automatically:
 1. Get sent to markdown-api for conversion
-2. Convert using Docling
+2. Convert: through docling by default (workbooks through excel); a space that chooses
+   dbank gets docling prose, checked tables and the VLM for scanned / picture pages
 3. Return markdown with metadata
 4. Get indexed into ChromaDB
 
 ## 🧪 Running Tests
 
-### Run All Tests
 ```bash
 cd file-to-markdown-convertor
-./run_all_tests.sh all
+uv run --extra test pytest tests              # everything
+uv run --extra test pytest tests/test_dbank.py  # one area
 ```
 
-### Run Specific Tests
-```bash
-# Unit tests only
-./run_all_tests.sh unit
-
-# Standalone integration test
-./run_all_tests.sh standalone
-
-# Docker integration test
-./run_all_tests.sh docker
-
-# Real PDF test (includes 439.pdf)
-./test_real_pdfs.sh
-```
+Real documents, memory and leaks: `./loadtests/run.sh markdown` in the platform repo
+(docs/development/LOAD_TESTING.md).
 
 ## 📊 Expected Performance
 
@@ -239,7 +228,7 @@ Your setup is working correctly when:
 
 1. ✅ `curl http://localhost:8000/health` returns healthy
 2. ✅ `pgrep -f worker.py` shows running process
-3. ✅ `./test_real_pdfs.sh` shows all tests passing
+3. ✅ `uv run --extra test pytest tests` passes
 4. ✅ 439.pdf converts in ~12 seconds (not stuck!)
 
 ---
@@ -247,4 +236,3 @@ Your setup is working correctly when:
 **Need help?** Check the logs:
 - API logs: Check terminal where uvicorn is running
 - Worker logs: Check terminal where worker is running
-- Or run with explicit logging: `./test_real_pdfs.sh 2>&1 | tee test.log`

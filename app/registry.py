@@ -73,6 +73,8 @@ class _CapabilityRegistry:
         self._converters: Dict[str, ConverterMeta] = {}
         # chunker_name → ChunkerMeta
         self._chunkers: Dict[str, "ChunkerMeta"] = {}
+        # converter_name → its class (kept apart from the metadata /capabilities serves)
+        self._converter_classes: Dict[str, type] = {}
 
     # ------------------------------------------------------------------
     # Registration API
@@ -119,6 +121,10 @@ class _CapabilityRegistry:
             self._chunkers[name] = ChunkerMeta(
                 name=name, label=label, description=description, factory=factory,
             )
+
+    def get_converter(self, name: str):
+        """The registered converter class for ``name``, or None."""
+        return self._converter_classes.get(name)
 
     def get_chunker(self, name: str):
         """Return a new chunker instance, or None if unknown."""
@@ -240,5 +246,6 @@ def register_converter(name: str, label: str, description: str = ""):
     """
     def decorator(cls):
         registry.add_converter(name=name, label=label, description=description)
+        registry._converter_classes.setdefault(name, cls)
         return cls
     return decorator

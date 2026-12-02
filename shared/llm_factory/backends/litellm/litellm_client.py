@@ -434,8 +434,13 @@ class LiteLLMClient(LLMClient):
         system: str = "",
         max_tokens: int | None = None,
         temperature: float | None = None,
+        detail: str | None = None,
     ) -> str:
         """Blocking multimodal completion: prompt + base64 PNG page image(s) -> text.
+
+        ``detail`` ("low" | "medium" | "high") is the image's media resolution (Gemini
+        3+): "high" spends more tokens per image and reads small digits more reliably —
+        0 wrong numbers vs 1 at the default on the Hebrew table bench, no slower.
 
         Synchronous on purpose — the PDF→markdown converters run in a sync
         subprocess and fan pages out across threads, so a blocking call avoids
@@ -446,8 +451,10 @@ class LiteLLMClient(LLMClient):
 
         content: list[dict] = [{"type": "text", "text": prompt}]
         for b64 in images_b64:
-            content.append({"type": "image_url",
-                            "image_url": {"url": f"data:image/png;base64,{b64}"}})
+            image = {"url": f"data:image/png;base64,{b64}"}
+            if detail:
+                image["detail"] = detail
+            content.append({"type": "image_url", "image_url": image})
         messages: list[dict] = []
         if system:
             messages.append({"role": "system", "content": system})

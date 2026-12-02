@@ -82,3 +82,29 @@ def numeric_runs(page) -> list[tuple[str, float, float]]:
 def not_on_page(markdown: str, reference: Counter) -> list[int]:
     """Numbers the transcription contains (by count) that the page does not."""
     return sorted((numbers(markdown) - reference).elements())
+
+
+_DIGIT_RUN = re.compile(r"\d(?:[\d,.]*\d)?")
+_THOUSANDS = re.compile(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?")
+_COMMENTS = re.compile(r"<!--.*?-->", re.S)
+
+
+def digit_groups(text: str) -> list[str]:
+    """Each number in ``text`` as its digits: '1,234.5' -> '12345'; a date or range
+    ('02/2025', '101-103') is two numbers; a comma list that is not thousands grouping
+    ('3038,3037' — how a Hebrew text layer stores some lists) is split."""
+    out = []
+    for tok in _DIGIT_RUN.findall(text):
+        parts = [tok] if "," not in tok or _THOUSANDS.fullmatch(tok) else tok.split(",")
+        out += [d for part in parts if (d := re.sub(r"\D", "", part))]
+    return out
+
+
+def not_verbatim(markdown: str, runs) -> list[str]:
+    """Numbers (2+ digits) in markdown copied from the page that the page does not have,
+    digit for digit (``runs``: numeric_runs). For text taken from the PDF itself any
+    difference is a broken number — a reversed digit group ('4 201' for 2014), a number
+    split at a table cell's edge ('53 720') — never a rewording, so there is no
+    tolerance. HTML comments (image ids carry page/bbox numbers) are not read."""
+    page = set(digit_groups("\n".join(text for text, _x, _y in runs)))
+    return [d for d in digit_groups(_COMMENTS.sub("", markdown)) if len(d) >= 2 and d not in page]

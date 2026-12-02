@@ -35,18 +35,25 @@ def test_worker_and_dispatcher_agree(monkeypatch):
 
     d = Dispatcher(router, on_fail=lambda t, e: pytest.fail(f"{t}: {e}"))
     stop = threading.Event()
-    threading.Thread(target=d.run, args=(stop, 50), daemon=True).start()
+    dispatcher = threading.Thread(target=d.run, args=(stop, 50), daemon=True)
+    dispatcher.start()
 
     dealer = ctx.socket(zmq.DEALER)
     dealer.connect(f"tcp://127.0.0.1:{task_port}")
     push = ctx.socket(zmq.PUSH)
     push.connect(f"tcp://127.0.0.1:{result_port}")
     heartbeat = [None]
-    threading.Thread(
-        target=worker._serve,
-        args=(ctx, dealer, push, f"tcp://127.0.0.1:{result_port}", "w1", heartbeat),
-        daemon=True,
-    ).start()
+
+    def serve():
+        # _serve never returns; closing the context under it is how this test stops
+        # it, so the socket error that follows is its normal end, not a failure.
+        try:
+            worker._serve(ctx, dealer, push, f"tcp://127.0.0.1:{result_port}", "w1", heartbeat)
+        except zmq.ZMQError:
+            pass
+
+    serving = threading.Thread(target=serve, daemon=True)
+    serving.start()
 
     d.submit({"conversion_id": "a", "file_path": "/tmp/a.pdf"})
     d.submit({"conversion_id": "b", "file_path": "/tmp/b.pdf"})
@@ -64,9 +71,13 @@ def test_worker_and_dispatcher_agree(monkeypatch):
                 d.note_done(msg["conversion_id"])
 
     stop.set()
+    dispatcher.join(5)
     if heartbeat[0] is not None:
         heartbeat[0].stop()
+        heartbeat[0].join(5)
     ctx.destroy(linger=0)
+    serving.join(5)
+    assert not dispatcher.is_alive() and not serving.is_alive(), "a thread outlived the test"
 
     assert done == ["a", "b"], "tasks did not flow through in order"
     assert beats >= 4, f"only {beats} heartbeats during two 1s conversions"

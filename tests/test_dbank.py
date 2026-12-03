@@ -330,17 +330,18 @@ def test_a_daily_cap_on_one_page_cancels_the_queued_pages():
 
 # -- dbank v2: defaults, vlm_only, the checked empty-answer fallback ---------------
 
-def test_v2_checks_are_off_by_default_and_env_turns_them_on(monkeypatch):
-    """Pod-sized (3.6 GB, 1.4 CPU) the checks lose: Tempo annual 1062 s vs 477 s, and the
-    224-page bank report stops at the memory guard (TableFormer over 40-page batches). Opt-in."""
+def test_tables_first_is_opt_in_and_the_prose_number_check_is_on(monkeypatch):
+    """Pod-sized (3.6 GB, 1.4 CPU): TableFormer loses (Tempo annual 1062 s vs 477 s; the
+    224-page bank report stops at the memory guard), so tables_first is opt-in; the prose
+    number check alone costs nothing (613 s vs 709 s, 437 s vs 477 s) and stays on."""
     monkeypatch.delenv("DBANK_TABLES_FIRST", raising=False)
     monkeypatch.delenv("DBANK_PROSE_NUMBER_CHECK", raising=False)
     conv = DbankConverter()
-    assert not conv._tables_first and not conv._prose_number_check
+    assert not conv._tables_first and conv._prose_number_check
     monkeypatch.setenv("DBANK_TABLES_FIRST", "1")
-    monkeypatch.setenv("DBANK_PROSE_NUMBER_CHECK", "true")
+    monkeypatch.setenv("DBANK_PROSE_NUMBER_CHECK", "0")
     conv = DbankConverter()
-    assert conv._tables_first and conv._prose_number_check
+    assert conv._tables_first and not conv._prose_number_check
 
 
 def test_vlm_only_sends_every_page_to_the_vlm():

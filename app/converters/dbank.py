@@ -87,9 +87,9 @@ _PAGE_SEP = "\n\n---\n\n"
 _PAGE_MARK = "<!-- page {} -->"
 
 
-def _env_on(name: str) -> bool:
-    """An on-by-default switch: only "0" / "false" / "off" turn it off."""
-    return os.getenv(name, "").strip().lower() not in ("0", "false", "off")
+def _env_opt_in(name: str) -> bool:
+    """An off-by-default switch: only "1" / "true" / "on" turn it on."""
+    return os.getenv(name, "").strip().lower() in ("1", "true", "on")
 
 
 def _heb_word_count(text: str) -> int:
@@ -157,12 +157,15 @@ class DbankConverter(PDFConverter):
         # structure, each cell re-read from the PDF (table_rebuild.py) — and kept only if
         # every number is the page's own, digit for digit, and in its own row/column;
         # otherwise the VLM transcribes it. Hebrew bench: 0 wrong numbers, ~65% of table
-        # pages without a model call. DBANK_TABLES_FIRST=0 turns it off.
-        self._tables_first = _env_on("DBANK_TABLES_FIRST") if tables_first is None else tables_first
+        # pages without a model call. OFF by default, DBANK_TABLES_FIRST=1 turns it on: sized
+        # like the pod (3.6 GB, 1.4 CPU) TableFormer on the CPU cost more than the saved VLM
+        # calls (Tempo annual 1062 s vs 477 s) and the 224-page bank report hit the memory
+        # guard over 40-page batches (2026-12-03).
+        self._tables_first = _env_opt_in("DBANK_TABLES_FIRST") if tables_first is None else tables_first
         # prose_number_check: a docling prose page whose numbers are not the page's own
         # (the text layer stores Hebrew-page digit groups reversed: '4 201' for 2014) goes
-        # to the VLM. DBANK_PROSE_NUMBER_CHECK=0 turns it off.
-        self._prose_number_check = (_env_on("DBANK_PROSE_NUMBER_CHECK")
+        # to the VLM. OFF by default with tables_first (measured together), =1 turns it on.
+        self._prose_number_check = (_env_opt_in("DBANK_PROSE_NUMBER_CHECK")
                                     if prose_number_check is None else prose_number_check)
         # vlm_only: every page to the VLM (the `vlm` converter, docling's unreadable-PDF
         # fallback), with the same parallel calls and number / table checks.

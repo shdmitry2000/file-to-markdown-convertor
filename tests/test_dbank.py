@@ -330,15 +330,17 @@ def test_a_daily_cap_on_one_page_cancels_the_queued_pages():
 
 # -- dbank v2: defaults, vlm_only, the checked empty-answer fallback ---------------
 
-def test_v2_checks_are_on_by_default_and_env_turns_them_off(monkeypatch):
+def test_v2_checks_are_off_by_default_and_env_turns_them_on(monkeypatch):
+    """Pod-sized (3.6 GB, 1.4 CPU) the checks lose: Tempo annual 1062 s vs 477 s, and the
+    224-page bank report stops at the memory guard (TableFormer over 40-page batches). Opt-in."""
     monkeypatch.delenv("DBANK_TABLES_FIRST", raising=False)
     monkeypatch.delenv("DBANK_PROSE_NUMBER_CHECK", raising=False)
     conv = DbankConverter()
-    assert conv._tables_first and conv._prose_number_check
-    monkeypatch.setenv("DBANK_TABLES_FIRST", "0")
-    monkeypatch.setenv("DBANK_PROSE_NUMBER_CHECK", "false")
-    conv = DbankConverter()
     assert not conv._tables_first and not conv._prose_number_check
+    monkeypatch.setenv("DBANK_TABLES_FIRST", "1")
+    monkeypatch.setenv("DBANK_PROSE_NUMBER_CHECK", "true")
+    conv = DbankConverter()
+    assert conv._tables_first and conv._prose_number_check
 
 
 def test_vlm_only_sends_every_page_to_the_vlm():

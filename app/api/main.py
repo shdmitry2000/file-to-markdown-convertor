@@ -587,6 +587,36 @@ async def convert_file(request: ConversionRequest):
     return {"conversion_id": conversion_id}
 
 
+@app.get("/pictures/crop")
+async def picture_crop(file_key: str, page: int, bbox: str, dpi: int = 144):
+    """One picture cut out of an original PDF page, as PNG (app/pictures.py). The
+    gateway calls this with the picture's page and box from the converted markdown;
+    nothing is stored. Internal only, like every route here (X-Internal-Auth)."""
+    from app.pictures import CropError, crop_png, parse_bbox
+
+    try:
+        key = storage.normalize_key(file_key)
+    except storage.StorageUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not key.lower().endswith(".pdf"):
+        raise HTTPException(status_code=415, detail="pictures are cut from PDF originals only")
+    store = storage.file_store()
+    if store is None:
+        raise HTTPException(status_code=503, detail="storage keys unavailable in this build")
+    if not store.exists(key):
+        raise HTTPException(status_code=404, detail=f"File not found in storage at key {key!r}")
+    try:
+        box = parse_bbox(bbox)
+        png = await asyncio.to_thread(crop_png, store.read_bytes(key), page, box,
+                                      max(36, min(dpi, 300)))
+    except CropError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    return Response(content=png, media_type="image/png",
+                    headers={"Cache-Control": "private, max-age=300"})
+
+
 @app.get("/convert/{conversion_id}")
 async def get_status(conversion_id: str):
     logger.info(f"Request for status of conversion ID: {conversion_id}")

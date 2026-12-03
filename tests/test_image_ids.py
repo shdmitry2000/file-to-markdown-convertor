@@ -87,3 +87,29 @@ def test_a_page_without_images_or_an_unreadable_one_gets_no_tags():
     broken = MagicMock()
     broken.get_image_info.side_effect = RuntimeError("bad xref")
     assert page_image_tags(broken, 1) == []
+
+
+# -- Word / PowerPoint: pictures without a page box ----------------------------------
+
+def test_a_picture_without_a_page_gets_its_order_in_the_document():
+    """docling sees no pages in a .docx: its pictures are named by their order in the
+    document (``i<n>``), which is also how the crop route finds the embedded image."""
+    from pathlib import Path
+    from docling.document_converter import DocumentConverter
+
+    src = Path(__file__).parent / "fixtures" / "office_two_pictures.docx"
+    doc = DocumentConverter().convert(str(src)).document
+    md = annotate_images(doc.export_to_markdown(), doc)
+    tags = [parse_image_tag(m.group(1)) for m in IMAGE_TAG.finditer(md)]
+    assert tags == [{"n": "1", "id": "i1"}, {"n": "2", "id": "i2"}]
+
+
+def test_a_slide_picture_keeps_its_slide_and_order():
+    from pathlib import Path
+    from docling.document_converter import DocumentConverter
+
+    src = Path(__file__).parent / "fixtures" / "office_three_pictures.pptx"
+    doc = DocumentConverter().convert(str(src)).document
+    md = annotate_images(doc.export_to_markdown(), doc)
+    ids = [parse_image_tag(m.group(1))["id"] for m in IMAGE_TAG.finditer(md)]
+    assert ids == ["p1-i1", "p2-i1", "p2-i2"]

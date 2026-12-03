@@ -69,6 +69,11 @@ def annotate_images(markdown: str, doc: Any, page: Optional[int] = None) -> str:
         p = page if page is not None else (getattr(prov, "page_no", None) or 0)
         per_page[p] = per_page.get(p, 0) + 1
         n = per_page[p]
+        if not p:
+            # No page (a .docx): the picture's order in the document names it, and is
+            # how the crop route finds its embedded image (app/pictures.py).
+            tags.append(f"<!-- image n={n} id=i{n} -->")
+            continue
         parts = [f"page={p}", f"n={n}", f"id=p{p}-i{n}"]
         box = _bbox(prov, doc) if prov is not None else None
         if box:

@@ -97,4 +97,50 @@ def test_the_endpoint_refuses_bad_input(client, stored_pdf):
     assert get(file_key="../etc/passwd", page=1, bbox="0,0,1,1") == 400
     assert get(file_key=stored_pdf, page=9, bbox="0,0,1,1") == 422
     assert get(file_key=stored_pdf, page=1, bbox="a,b,c,d") == 422
-    assert get(file_key="space1/raw/notes.docx", page=1, bbox="0,0,1,1") == 415
+    assert get(file_key="space1/raw/sheet.xlsx", page=1, bbox="0,0,1,1") == 415
+
+
+# -- Word / PowerPoint: the embedded image itself, by order ---------------------------
+
+def _office(name: str) -> bytes:
+    from pathlib import Path
+    return (Path(__file__).parent / "fixtures" / name).read_bytes()
+
+
+def _color(png: bytes):
+    pix = fitz.Pixmap(png)
+    return tuple(pix.pixel(pix.width // 2, pix.height // 2))
+
+
+def test_a_docx_picture_is_its_embedded_image_in_document_order():
+    from app.pictures import office_image
+
+    data, media = office_image(_office("office_two_pictures.docx"), "docx", n=2)
+    assert media == "image/png" and _color(data) == (0, 0, 255)          # the second: blue
+    assert _color(office_image(_office("office_two_pictures.docx"), "docx", n=1)[0]) == (255, 0, 0)
+
+
+def test_a_pptx_picture_is_the_nth_on_its_slide():
+    from app.pictures import office_image
+
+    data, _ = office_image(_office("office_three_pictures.pptx"), "pptx", n=2, page=2)
+    assert _color(data) == (0, 0, 0)                                        # slide 2, second: black
+    assert _color(office_image(_office("office_three_pictures.pptx"), "pptx", n=1, page=1)[0]) == (0, 128, 0)
+
+
+@pytest.mark.parametrize("ext,n,page", [("docx", 3, None), ("docx", 0, None), ("pptx", 1, 9), ("pptx", 3, 2), ("pptx", 1, None)])
+def test_an_office_picture_that_is_not_there_is_refused(ext, n, page):
+    from app.pictures import CropError, office_image
+
+    name = "office_two_pictures.docx" if ext == "docx" else "office_three_pictures.pptx"
+    with pytest.raises(CropError):
+        office_image(_office(name), ext, n=n, page=page)
+
+
+def test_the_endpoint_serves_an_office_picture(client):
+    from shared.file_storage import file_store
+
+    file_store().write_bytes("space1/raw/deck.pptx", _office("office_three_pictures.pptx"))
+    r = client.get("/pictures/crop", params={"file_key": "space1/raw/deck.pptx", "page": 2, "n": 2})
+    assert r.status_code == 200 and r.headers["content-type"] == "image/png"
+    assert client.get("/pictures/crop", params={"file_key": "space1/raw/deck.pptx", "page": 2}).status_code == 422

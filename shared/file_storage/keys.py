@@ -57,8 +57,20 @@ def join(*parts: str) -> str:
 
 
 def raw_dir_key(space: str) -> str:
-    """Original uploads for a space — PDFs and markdown as received."""
-    return join(space, "raw")
+    """Original uploads for a space — PDFs and markdown as received. Inside an
+    owner-scoped request, the caller's own (shared/owner_scope.py)."""
+    from shared.owner_scope import raw_segments
+
+    return join(space, *raw_segments())
+
+
+def owner_raw_dir_key(space: str, owner_system_id: str) -> str:
+    """One user's private uploads (memory template): <space>/<owner system id>/raw."""
+    from shared.owner_scope import is_owner_system_id
+
+    if not is_owner_system_id(owner_system_id):
+        raise ValueError(f"{owner_system_id!r} is not an owner's system")
+    return join(space, owner_system_id, "raw")
 
 
 def raw_key(space: str, filename: str) -> str:

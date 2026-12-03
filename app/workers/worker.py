@@ -1154,87 +1154,95 @@ def _run_converter_with_timeout(
 
     target = _target or _convert_in_subprocess
     result_queue = multiprocessing.Queue()
+    # Closed and dropped on every way out: a raised error's traceback keeps this
+    # frame, and the queue in it, alive until a garbage collection — which could
+    # run inside the resource tracker's ensure_running (the next process start)
+    # and free the queue's semaphores there ("ResourceTracker called reentrantly").
+    try:
+        process = multiprocessing.Process(
+            target=target,
+            args=(file_path, converter_type, do_ocr, result_queue, do_table_structure),
+            # Only when sent: test targets keep the five-argument signature.
+            kwargs={"llm_connector": llm_connector} if llm_connector else {},
+        )
+        process.start()
 
-    process = multiprocessing.Process(
-        target=target,
-        args=(file_path, converter_type, do_ocr, result_queue, do_table_structure),
-        # Only when sent: test targets keep the five-argument signature.
-        kwargs={"llm_connector": llm_connector} if llm_connector else {},
-    )
-    process.start()
-
-    # Drain the queue first; poll so we can also notice early subprocess death.
-    watch = _ProgressWatch(process.pid, timeout_seconds)
-    item = None
-    cut = None
-    while True:
-        try:
-            item = result_queue.get(timeout=watch.slice())
-            break
-        except queue_module.Empty:
-            if not process.is_alive():
-                # Crashed / killed without producing a result.
+        # Drain the queue first; poll so we can also notice early subprocess death.
+        watch = _ProgressWatch(process.pid, timeout_seconds)
+        item = None
+        cut = None
+        while True:
+            try:
+                item = result_queue.get(timeout=watch.slice())
                 break
-            # The non-docling converters (vlm, markitdown, excel, pymupdf) run
-            # here. Easy to overlook, and overlooking it would mean cancel
-            # silently doing nothing for every converter except docling.
-            if is_cancelled(conversion_id):
-                logger.info("[%s] Cancelled mid-conversion; terminating subprocess",
-                            conversion_id)
+            except queue_module.Empty:
+                if not process.is_alive():
+                    # Crashed / killed without producing a result.
+                    break
+                # The non-docling converters (vlm, markitdown, excel, pymupdf) run
+                # here. Easy to overlook, and overlooking it would mean cancel
+                # silently doing nothing for every converter except docling.
+                if is_cancelled(conversion_id):
+                    logger.info("[%s] Cancelled mid-conversion; terminating subprocess",
+                                conversion_id)
+                    process.terminate()
+                    process.join(timeout=5)
+                    if process.is_alive():
+                        process.kill()
+                        process.join()
+                    raise ConversionCancelled(
+                        f"conversion {conversion_id} was cancelled")
+                cut = watch.check()
+                if cut:
+                    break
+                over = _over_memory_guard(process)
+                if over:
+                    process.terminate()
+                    process.join(timeout=5)
+                    if process.is_alive():
+                        process.kill()
+                        process.join()
+                    raise _memory_cut_error(conversion_id, converter_type or "docling", over)
+
+        if item is None:
+            if process.is_alive():
+                logger.warning(
+                    f"[{conversion_id}] Conversion {cut} — terminating process..."
+                )
                 process.terminate()
                 process.join(timeout=5)
                 if process.is_alive():
                     process.kill()
                     process.join()
-                raise ConversionCancelled(
-                    f"conversion {conversion_id} was cancelled")
-            cut = watch.check()
-            if cut:
-                break
-            over = _over_memory_guard(process)
-            if over:
-                process.terminate()
-                process.join(timeout=5)
-                if process.is_alive():
-                    process.kill()
-                    process.join()
-                raise _memory_cut_error(conversion_id, converter_type or "docling", over)
-
-    if item is None:
-        if process.is_alive():
-            logger.warning(
-                f"[{conversion_id}] Conversion {cut} — terminating process..."
+                if cut == "stalled":
+                    raise TimeoutError(
+                        "Conversion stalled: no progress (no CPU activity) for "
+                        f"{int(watch.stall_seconds)}s and was terminated")
+                raise TimeoutError(
+                    f"Conversion exceeded {timeout_seconds}s timeout and was terminated"
+                )
+            # Process exited without producing a result — surface the exit code.
+            process.join(timeout=1)
+            raise Exception(
+                f"Conversion process exited (code={process.exitcode}) without producing a result"
             )
+
+        # Got a result; let the child exit cleanly.
+        process.join(timeout=10)
+        if process.is_alive():
             process.terminate()
             process.join(timeout=5)
             if process.is_alive():
                 process.kill()
                 process.join()
-            if cut == "stalled":
-                raise TimeoutError(
-                    "Conversion stalled: no progress (no CPU activity) for "
-                    f"{int(watch.stall_seconds)}s and was terminated")
-            raise TimeoutError(
-                f"Conversion exceeded {timeout_seconds}s timeout and was terminated"
-            )
-        # Process exited without producing a result — surface the exit code.
-        process.join(timeout=1)
-        raise Exception(
-            f"Conversion process exited (code={process.exitcode}) without producing a result"
-        )
 
-    # Got a result; let the child exit cleanly.
-    process.join(timeout=10)
-    if process.is_alive():
-        process.terminate()
-        process.join(timeout=5)
-        if process.is_alive():
-            process.kill()
-            process.join()
-
-    if item[0] == "error":
-        raise Exception(_job_error(conversion_id, file_path, item))
-    return item[1]
+        if item[0] == "error":
+            raise Exception(_job_error(conversion_id, file_path, item))
+        return item[1]
+    finally:
+        result_queue.close()
+        result_queue.join_thread()
+        del result_queue
 
 
 def _job_error(conversion_id: str, file_path: str, item: tuple) -> str:

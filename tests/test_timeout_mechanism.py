@@ -102,6 +102,36 @@ class TestTimeoutMechanism:
         assert "exit" in msg.lower()
         assert "7" in msg  # the os._exit code we used
 
+    def test_a_failed_conversion_frees_its_queue_at_once(self, sample_pdf_path):
+        """The queue's semaphores are freed when the call ends, not by a later
+        garbage collection: the raised error's traceback kept the queue alive, and a
+        collection that ran inside the resource tracker's ensure_running (the next
+        process start) freed it there — "ResourceTracker called reentrantly"."""
+        import gc
+        import weakref
+        made, real = [], multiprocessing.Queue
+
+        def queue():
+            q = real()
+            made.append(weakref.ref(q))
+            return q
+
+        gc.disable()
+        try:
+            with patch("app.workers.worker.multiprocessing.Queue", queue), \
+                    pytest.raises(Exception) as exc_info:
+                _run_converter_with_timeout(
+                    file_path=str(sample_pdf_path),
+                    conversion_id="t-queue",
+                    converter_type="docling",
+                    timeout_seconds=10,
+                    _target=targets.crash_silently,
+                )
+            assert exc_info.value is not None  # the traceback is still held here
+            assert made and made[0]() is None
+        finally:
+            gc.enable()
+
     def test_no_zombie_processes_after_timeout(self, sample_pdf_path):
         parent = psutil.Process(os.getpid())
         baseline = len(parent.children(recursive=True))

@@ -83,6 +83,44 @@ def annotate_images(markdown: str, doc: Any, page: Optional[int] = None) -> str:
     return "".join(out)
 
 
+#: A PDF image smaller than this share of the page is a logo or an icon, not a picture.
+PAGE_IMAGE_MIN_AREA_FRAC = 0.02
+
+
+def page_image_tags(page: Any, page_no: int,
+                    min_area_frac: float = PAGE_IMAGE_MIN_AREA_FRAC) -> list[str]:
+    """Identified tags for the pictures on a PyMuPDF ``page``, from the PDF's own
+    embedded images — for pages the VLM transcribes, where docling identified nothing.
+
+    Same tag as :func:`annotate_images`; reading order is top to bottom, then left to
+    right; an image drawn twice in one place counts once. A chart drawn as vectors is
+    no embedded image and gets no tag; a scanned page is one image, the whole page."""
+    try:
+        width, height = float(page.rect.width), float(page.rect.height)
+        infos = page.get_image_info() or []
+    except Exception:  # noqa: BLE001 — a page we cannot read has no pictures to name
+        return []
+    if width <= 0 or height <= 0:
+        return []
+    boxes: list[tuple[float, float, float, float]] = []
+    for info in infos:
+        bbox = info.get("bbox") if isinstance(info, dict) else None
+        if not bbox:
+            continue
+        x0, y0, x1, y1 = (float(v) for v in bbox)
+        frac = (max(0.0, min(1.0, x0 / width)), max(0.0, min(1.0, y0 / height)),
+                max(0.0, min(1.0, x1 / width)), max(0.0, min(1.0, y1 / height)))
+        if (frac[2] - frac[0]) * (frac[3] - frac[1]) < min_area_frac:
+            continue
+        rounded = tuple(round(v, 2) for v in frac)
+        if rounded not in boxes:
+            boxes.append(rounded)
+    boxes.sort(key=lambda b: (b[1], b[0]))
+    return [f"<!-- image page={page_no} n={n} id=p{page_no}-i{n} "
+            f"bbox={','.join(f'{v:.2f}' for v in box)} -->"
+            for n, box in enumerate(boxes, 1)]
+
+
 def parse_image_tag(attrs: str) -> dict[str, str]:
     """``page=3 n=2 id=p3-i2`` -> {"page": "3", "n": "2", "id": "p3-i2"}."""
     return dict(m.groups() for m in re.finditer(r"([a-z]+)=(\S+)", attrs))

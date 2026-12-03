@@ -57,6 +57,7 @@ import pymupdf as fitz  # `fitz` is the deprecated alias for the same module
 
 from app.registry import register_converter
 from .base import PDFConverter
+from .image_ids import IMAGE_TAG
 from .number_check import not_on_page, not_verbatim, numbers, numeric_runs
 from .table_check import misplaced
 
@@ -331,13 +332,17 @@ class DbankConverter(PDFConverter):
         pool: dict = {"ex": None, "workers": 0}
         futs: dict = {}
 
-        def add_vlm(img_b64, runs, page_i, docling_md):
+        def add_vlm(img_b64, runs, page_i, docling_md, page=None):
+            # The page's pictures, named from the PDF's own images (the VLM answers
+            # text only). Read here, on this thread: fitz is not thread-safe.
+            from .image_ids import page_image_tags
+            tags = page_image_tags(page, page_i + 1) if page is not None else []
             if pool["ex"] is None:
                 self._ensure_vlm()
                 from shared.llm_factory.core.resilience import max_concurrency
                 pool["workers"] = self._vlm_concurrency or max_concurrency()
                 pool["ex"] = ThreadPoolExecutor(max_workers=pool["workers"])
-            slots.append(["vlm", None, runs, page_i, docling_md])
+            slots.append(["vlm", None, runs, page_i, docling_md, tags])
             futs[pool["ex"].submit(self._transcribe_checked, img_b64, runs, page_i)] = len(slots) - 1
 
         with fitz.open(str(pdf_path)) as doc:
@@ -388,11 +393,11 @@ class DbankConverter(PDFConverter):
                 # No check: a scanned page has no text layer, figures in an image page
                 # carry numbers the text layer does not have, and an unreadable text
                 # layer has no trustworthy numbers.
-                add_vlm(self._render(page), None, i, None)
+                add_vlm(self._render(page), None, i, None, page)
                 continue
 
             if self._vlm_only:
-                add_vlm(self._render(page), numeric_runs(page) if text.strip() else None, i, None)
+                add_vlm(self._render(page), numeric_runs(page) if text.strip() else None, i, None, page)
                 continue
 
             if not text.strip():
@@ -406,7 +411,7 @@ class DbankConverter(PDFConverter):
                 counts["tables"] += 1
                 continue
             if n_tables > 0:
-                add_vlm(self._render(page), numeric_runs(page), i, md)
+                add_vlm(self._render(page), numeric_runs(page), i, md, page)
                 continue
 
             ref_words = _heb_word_count(text)
@@ -415,25 +420,25 @@ class DbankConverter(PDFConverter):
                     "dbank: docling dropped text on page %d (%d/%d Hebrew words) "
                     "— VLM fallback", i, _heb_word_count(md), ref_words,
                 )
-                add_vlm(self._render(page), numeric_runs(page), i, md)
+                add_vlm(self._render(page), numeric_runs(page), i, md, page)
             elif (lost := md.count("\ufffd") - text.count("\ufffd")) > _LOST_CHARS_MAX:
                 logger.warning(
                     "dbank: docling lost %d characters on page %d (U+FFFD where the "
                     "text layer has them) — VLM fallback", lost, i,
                 )
-                add_vlm(self._render(page), numeric_runs(page), i, md)
+                add_vlm(self._render(page), numeric_runs(page), i, md, page)
             elif self._prose_number_check and (broken := not_verbatim(md, numeric_runs(page))):
                 logger.warning(
                     "dbank: docling wrote numbers the page does not have on page %d (%s) "
                     "— VLM fallback", i, ", ".join(broken[:10]),
                 )
-                add_vlm(self._render(page), numeric_runs(page), i, md)
+                add_vlm(self._render(page), numeric_runs(page), i, md, page)
             elif (precision := _word_precision(md, text)) < self._precision_min:
                 logger.warning(
                     "dbank: docling scrambled words on page %d (%.0f%% found on the "
                     "page) — VLM fallback", i, precision * 100,
                 )
-                add_vlm(self._render(page), numeric_runs(page), i, md)
+                add_vlm(self._render(page), numeric_runs(page), i, md, page)
             else:
                 slots.append(["md", md, i])
                 counts["docling"] += 1
@@ -445,7 +450,7 @@ class DbankConverter(PDFConverter):
             md = fut.result()
             if self._on_progress:
                 self._on_progress(done, len(futs))
-            runs, page_i, docling_md = slots[k][2], slots[k][3], slots[k][4]
+            runs, page_i, docling_md, tags = slots[k][2], slots[k][3], slots[k][4], slots[k][5]
             if not md.strip():
                 logger.warning(
                     "dbank: VLM returned nothing for page %d — %s", page_i,
@@ -459,4 +464,6 @@ class DbankConverter(PDFConverter):
                     logger.warning("dbank: page %d docling text has numbers not on the page: %s",
                                    page_i, shown)
                     md += f"\n\n<!-- dbank: numbers not verified against the page: {shown} -->"
+            if tags and not IMAGE_TAG.search(md):
+                md = (md.rstrip() + "\n\n" if md.strip() else "") + "\n".join(tags)
             slots[k] = ["md", md, page_i]

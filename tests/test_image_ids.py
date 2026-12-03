@@ -52,3 +52,38 @@ def test_one_page_of_a_multi_page_document_matches_that_pages_pictures():
     md = annotate_images(doc.export_to_markdown(page_no=2), doc, page=2)
     tags = [parse_image_tag(m.group(1)) for m in IMAGE_TAG.finditer(md)]
     assert [t["id"] for t in tags] == ["p2-i1"]
+
+
+# -- pictures on pages the VLM transcribes (dbank, slides) ------------------------
+
+def _fitz_page(boxes, w=600.0, h=800.0):
+    from unittest.mock import MagicMock
+    pg = MagicMock()
+    pg.rect.width, pg.rect.height = w, h
+    pg.get_image_info.return_value = [{"bbox": b} for b in boxes]
+    return pg
+
+
+def test_vlm_pages_get_tags_from_the_pdfs_own_image_boxes():
+    """A page the VLM transcribes has no docling picture to identify: its pictures
+    come from the PDF's embedded images, in reading order, logos left out."""
+    from app.converters.image_ids import page_image_tags
+    page = _fitz_page([
+        (60, 400, 540, 760),   # lower picture
+        (60, 40, 300, 300),    # upper picture
+        (560, 10, 590, 30),    # a logo: too small
+        (60, 40, 300, 300),    # the same image drawn twice
+    ])
+    assert page_image_tags(page, 4) == [
+        "<!-- image page=4 n=1 id=p4-i1 bbox=0.10,0.05,0.50,0.38 -->",
+        "<!-- image page=4 n=2 id=p4-i2 bbox=0.10,0.50,0.90,0.95 -->",
+    ]
+
+
+def test_a_page_without_images_or_an_unreadable_one_gets_no_tags():
+    from unittest.mock import MagicMock
+    from app.converters.image_ids import page_image_tags
+    assert page_image_tags(_fitz_page([]), 1) == []
+    broken = MagicMock()
+    broken.get_image_info.side_effect = RuntimeError("bad xref")
+    assert page_image_tags(broken, 1) == []

@@ -149,12 +149,16 @@ class SlidesConverter(PDFConverter):
 
     def convert(self, pdf_path: Path) -> str:
         self.validate_path(pdf_path)
+        from .image_ids import page_image_tags
+
         jobs: list[tuple[str, object, int]] = []  # (img_b64, number-check ref | None, index)
+        tags: list[list[str]] = []  # per slide: its pictures, from the PDF's own images
         with fitz.open(str(pdf_path)) as doc:
             for i in range(doc.page_count):
                 page = doc[i]
                 ref = None if _largest_image_frac(page) >= _IMAGE_MIN_AREA_FRAC else page_numbers(page)
                 jobs.append((self._render(page), ref, i))
+                tags.append(page_image_tags(page, i + 1))
 
         self._ensure_vlm()
         from shared.llm_factory.core.resilience import max_concurrency
@@ -170,4 +174,6 @@ class SlidesConverter(PDFConverter):
                 raise
 
         logger.info("slides %s: %d slides -> vlm (x%d)", pdf_path.name, len(jobs), workers)
+        parts = [(md.rstrip() + "\n\n" if md.strip() else "") + "\n".join(t) if t else md
+                 for md, t in zip(parts, tags)]
         return _PAGE_SEP.join(f"{_PAGE_MARK.format(i + 1)}\n\n{md}" for md, (_, _, i) in zip(parts, jobs))

@@ -182,6 +182,15 @@ def test_scanned_doc_routes_all_pages_to_vlm():
     assert out != ""  # nothing dropped
 
 
+def test_a_vlm_image_page_names_its_pictures():
+    """The VLM transcribes a picture page as text; its pictures get ids and boxes from
+    the PDF, so search sources can point at them and the gateway can cut them."""
+    out, _, _ = _run([_page(PROSE), _page(HEB, image=True)], (PROSE, 0))
+    page2 = out.split("<!-- page 2 -->")[1]
+    assert "<!-- image page=2 n=1 id=p2-i1 bbox=0.00,0.00,0.84,0.83 -->" in page2
+    assert "<!-- image page=" not in out.split("<!-- page 2 -->")[0]
+
+
 # -- number check on VLM pages ---------------------------------------------------
 
 def _glyphs(*runs):

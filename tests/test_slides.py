@@ -223,3 +223,13 @@ def test_dbank_pdf_named_without_extension_stays_on_dbank(tmp_path):
     result = worker._run_converter_with_timeout(
         str(bare), "cid", "dbank", timeout_seconds=30, _target=_record_target)
     assert result["doc_origin"] == "converter:dbank"
+
+
+def test_a_slide_with_a_picture_names_it(tmp_path):
+    """A real PDF image on a slide (a square image, centred in its box): tagged from the PDF,
+    so search sources point at it and the gateway can cut it out of the original."""
+    p = _pdf(tmp_path / "a.pdf", (960, 540), 2, words_per_page=20, creator="Keynote", image_frac=0.25)
+    out, _ = _convert(p, ["## one", "## two"])
+    first, second = out.split("\n\n---\n\n")
+    assert first == "<!-- page 1 -->\n\n## one\n\n<!-- image page=1 n=1 id=p1-i1 bbox=0.11,0.00,0.39,0.50 -->"
+    assert second.endswith("<!-- image page=2 n=1 id=p2-i1 bbox=0.11,0.00,0.39,0.50 -->")

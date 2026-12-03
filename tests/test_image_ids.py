@@ -101,7 +101,9 @@ def test_a_picture_without_a_page_gets_its_order_in_the_document():
     doc = DocumentConverter().convert(str(src)).document
     md = annotate_images(doc.export_to_markdown(), doc)
     tags = [parse_image_tag(m.group(1)) for m in IMAGE_TAG.finditer(md)]
-    assert tags == [{"n": "1", "id": "i1"}, {"n": "2", "id": "i2"}]
+    assert [(t["n"], t["id"]) for t in tags] == [("1", "i1"), ("2", "i2")]
+    assert all(len(t["px"]) == 12 for t in tags) and tags[0]["px"] != tags[1]["px"], tags
+    assert "page" not in tags[0] and "bbox" not in tags[0]
 
 
 def test_a_slide_picture_keeps_its_slide_and_order():
@@ -113,3 +115,23 @@ def test_a_slide_picture_keeps_its_slide_and_order():
     md = annotate_images(doc.export_to_markdown(), doc)
     ids = [parse_image_tag(m.group(1))["id"] for m in IMAGE_TAG.finditer(md)]
     assert ids == ["p1-i1", "p2-i1", "p2-i2"]
+
+
+def test_a_rotated_page_names_the_box_as_shown():
+    """Review 2026-12-03: get_image_info boxes are in the unrotated page, page.rect is the
+    page as shown — a /Rotate 90 page's tag pointed at blank space."""
+    import pymupdf as fitz
+    from app.converters.image_ids import page_image_tags
+    from app.pictures import crop_png, parse_bbox
+
+    doc = fitz.open()
+    page = doc.new_page(width=600, height=800)
+    pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 40, 40), False)
+    pix.clear_with(0)                                   # black
+    page.insert_image(fitz.Rect(50, 50, 200, 350), pixmap=pix)
+    page.set_rotation(90)
+    (tag,) = page_image_tags(page, 1)
+    box = parse_bbox(parse_image_tag(tag[len("<!-- image "):-len(" -->")])["bbox"])
+    png = crop_png(doc.tobytes(), page=1, bbox=box, dpi=72)
+    cut = fitz.Pixmap(png)
+    assert cut.pixel(cut.width // 2, cut.height // 2) == (0, 0, 0), (tag, box)

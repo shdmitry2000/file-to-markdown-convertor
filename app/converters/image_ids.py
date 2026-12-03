@@ -50,6 +50,27 @@ def _bbox(prov: Any, doc: Any) -> Optional[str]:
     return ",".join(f"{max(0.0, min(1.0, v)):.2f}" for v in vals)
 
 
+def picture_fingerprint(image: Any) -> str:
+    """12 hex of the picture's pixels (size + RGBA bytes). The crop route finds a Word /
+    PowerPoint picture by it in the file's own media (app/pictures.py): docling's picture
+    image and Pillow decoding the embedded file give the same pixels, so no reading order
+    (z-order, groups, backgrounds, bullets, chart frames) has to be reproduced."""
+    import hashlib
+
+    im = image.convert("RGBA")
+    return hashlib.sha256(f"{im.width}x{im.height}".encode() + im.tobytes()).hexdigest()[:12]
+
+
+def _px(pic: Any, doc: Any) -> Optional[str]:
+    """The fingerprint of a picture docling kept the image of (Word, PowerPoint); None for
+    a PDF picture (no image kept) or one it could not load (EMF/WMF)."""
+    try:
+        im = pic.get_image(doc)
+    except Exception:  # noqa: BLE001 — no image, no fingerprint
+        return None
+    return picture_fingerprint(im) if im is not None else None
+
+
 def annotate_images(markdown: str, doc: Any, page: Optional[int] = None) -> str:
     """Replace each ``<!-- image -->`` with an identified tag (see module doc)."""
     if PLACEHOLDER not in markdown:
@@ -69,15 +90,18 @@ def annotate_images(markdown: str, doc: Any, page: Optional[int] = None) -> str:
         p = page if page is not None else (getattr(prov, "page_no", None) or 0)
         per_page[p] = per_page.get(p, 0) + 1
         n = per_page[p]
+        px = _px(pic, doc)
         if not p:
-            # No page (a .docx): the picture's order in the document names it, and is
-            # how the crop route finds its embedded image (app/pictures.py).
-            tags.append(f"<!-- image n={n} id=i{n} -->")
+            # No page (a .docx): its order in the document names it; `px` finds its
+            # embedded image (app/pictures.py).
+            tags.append(f"<!-- image n={n} id=i{n}{f' px={px}' if px else ''} -->")
             continue
         parts = [f"page={p}", f"n={n}", f"id=p{p}-i{n}"]
         box = _bbox(prov, doc) if prov is not None else None
         if box:
             parts.append(f"bbox={box}")
+        if px:
+            parts.append(f"px={px}")
         tags.append(f"<!-- image {' '.join(parts)} -->")
     out, rest = [], markdown
     for tag in tags:
@@ -112,7 +136,14 @@ def page_image_tags(page: Any, page_no: int,
         bbox = info.get("bbox") if isinstance(info, dict) else None
         if not bbox:
             continue
+        # get_image_info boxes are in the unrotated page; page.rect (and the crop's clip)
+        # are the page as shown: map through the rotation (a /Rotate 90 landscape page).
         x0, y0, x1, y1 = (float(v) for v in bbox)
+        rotation = getattr(page, "rotation", 0)
+        if isinstance(rotation, int) and rotation % 360:
+            import pymupdf as fitz
+
+            x0, y0, x1, y1 = (fitz.Rect(x0, y0, x1, y1) * page.rotation_matrix).normalize()
         frac = (max(0.0, min(1.0, x0 / width)), max(0.0, min(1.0, y0 / height)),
                 max(0.0, min(1.0, x1 / width)), max(0.0, min(1.0, y1 / height)))
         if (frac[2] - frac[0]) * (frac[3] - frac[1]) < min_area_frac:

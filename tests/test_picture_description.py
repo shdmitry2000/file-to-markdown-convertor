@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import re
 from pathlib import Path
 from unittest.mock import patch
 
@@ -62,7 +63,7 @@ def vlm():
 def test_docx_picture_gets_its_description_after_the_tag(tmp_path, vlm):
     vlm.return_value = "גרף רווחים\n2024: 1,200"
     md = _convert(_docx(tmp_path / "a.docx"))
-    assert "<!-- image n=1 id=i1 -->" in md  # image identity: a .docx picture by its order
+    assert re.search(r"<!-- image n=1 id=i1 px=[0-9a-f]{12} -->", md)  # a .docx picture: order + pixel fingerprint
     assert "גרף רווחים 2024: 1,200" in md  # one line, Hebrew kept
     assert vlm.call_count == 1
 

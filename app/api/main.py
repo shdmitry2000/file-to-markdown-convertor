@@ -589,10 +589,10 @@ async def convert_file(request: ConversionRequest):
 
 @app.get("/pictures/crop")
 async def picture_crop(file_key: str, page: Optional[int] = None, bbox: Optional[str] = None,
-                       n: Optional[int] = None, dpi: int = 144):
+                       px: Optional[str] = None, dpi: int = 144):
     """One picture of an original, as an image (app/pictures.py). A PDF: the box cut out
-    of its page as PNG (``page`` + ``bbox``). A .docx / .pptx: the n-th embedded image as
-    stored (``n``; on a slide also ``page``). The gateway calls this with what the
+    of its page as PNG (``page`` + ``bbox``). A .docx / .pptx: the embedded image whose
+    pixels match ``px``, the fingerprint in its image tag. The gateway calls this with what the
     converted markdown's image tag says; nothing is stored. Internal only, like every
     route here (X-Internal-Auth)."""
     from app.pictures import CropError, crop_png, office_image, parse_bbox
@@ -620,7 +620,7 @@ async def picture_crop(file_key: str, page: Optional[int] = None, bbox: Optional
                                               max(36, min(dpi, 300)))
             media = "image/png"
         else:
-            content, media = await asyncio.to_thread(office_image, store.read_bytes(key), ext, n, page)
+            content, media = await asyncio.to_thread(office_image, store.read_bytes(key), ext, px)
     except CropError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
     return Response(content=content, media_type=media,

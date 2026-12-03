@@ -100,7 +100,7 @@ def test_the_endpoint_refuses_bad_input(client, stored_pdf):
     assert get(file_key="space1/raw/sheet.xlsx", page=1, bbox="0,0,1,1") == 415
 
 
-# -- Word / PowerPoint: the embedded image itself, by order ---------------------------
+# -- Word / PowerPoint: the embedded image itself, by its pixel fingerprint -----------
 
 def _office(name: str) -> bytes:
     from pathlib import Path
@@ -112,35 +112,65 @@ def _color(png: bytes):
     return tuple(pix.pixel(pix.width // 2, pix.height // 2))
 
 
-def test_a_docx_picture_is_its_embedded_image_in_document_order():
+def _docling_px(name: str) -> list[str]:
+    """The px values the converter writes for the file's pictures, in tag order."""
+    from pathlib import Path
+    from docling.document_converter import DocumentConverter
+    from app.converters.image_ids import IMAGE_TAG, annotate_images, parse_image_tag
+
+    doc = DocumentConverter().convert(str(Path(__file__).parent / "fixtures" / name)).document
+    md = annotate_images(doc.export_to_markdown(), doc)
+    return [parse_image_tag(m.group(1))["px"] for m in IMAGE_TAG.finditer(md)]
+
+
+def test_a_docx_picture_is_found_by_its_fingerprint():
     from app.pictures import office_image
 
-    data, media = office_image(_office("office_two_pictures.docx"), "docx", n=2)
-    assert media == "image/png" and _color(data) == (0, 0, 255)          # the second: blue
-    assert _color(office_image(_office("office_two_pictures.docx"), "docx", n=1)[0]) == (255, 0, 0)
+    red, blue = _docling_px("office_two_pictures.docx")
+    assert _color(office_image(_office("office_two_pictures.docx"), "docx", blue)[0]) == (0, 0, 255)
+    assert _color(office_image(_office("office_two_pictures.docx"), "docx", red)[0]) == (255, 0, 0)
 
 
-def test_a_pptx_picture_is_the_nth_on_its_slide():
+def test_a_slide_picture_is_the_one_the_tag_names_whatever_the_z_order():
+    """Review 2026-12-03: red added first at the bottom, blue second at the top. docling
+    reads top-down and tags blue first; counting the slide XML's pictures returned red."""
     from app.pictures import office_image
 
-    data, _ = office_image(_office("office_three_pictures.pptx"), "pptx", n=2, page=2)
-    assert _color(data) == (0, 0, 0)                                        # slide 2, second: black
-    assert _color(office_image(_office("office_three_pictures.pptx"), "pptx", n=1, page=1)[0]) == (0, 128, 0)
+    first, second = _docling_px("office_zorder.pptx")
+    assert _color(office_image(_office("office_zorder.pptx"), "pptx", first)[0]) == (0, 0, 255)
+    assert _color(office_image(_office("office_zorder.pptx"), "pptx", second)[0]) == (255, 0, 0)
 
 
-@pytest.mark.parametrize("ext,n,page", [("docx", 3, None), ("docx", 0, None), ("pptx", 1, 9), ("pptx", 3, 2), ("pptx", 1, None)])
-def test_an_office_picture_that_is_not_there_is_refused(ext, n, page):
+@pytest.mark.parametrize("px", [None, "", "zz", "0123456789ab"])
+def test_a_missing_or_unknown_fingerprint_is_refused(px):
     from app.pictures import CropError, office_image
 
-    name = "office_two_pictures.docx" if ext == "docx" else "office_three_pictures.pptx"
     with pytest.raises(CropError):
-        office_image(_office(name), ext, n=n, page=page)
+        office_image(_office("office_two_pictures.docx"), "docx", px)
+
+
+def test_oversized_media_is_not_decompressed(monkeypatch):
+    from app import pictures
+
+    monkeypatch.setattr(pictures, "MAX_MEDIA_TOTAL", 10)
+    with pytest.raises(pictures.CropError, match="too large"):
+        pictures.office_image(_office("office_two_pictures.docx"), "docx", _docling_px("office_two_pictures.docx")[0])
+
+
+def test_a_broken_original_is_a_crop_error_not_a_500():
+    from app.pictures import CropError, crop_png, office_image
+
+    with pytest.raises(CropError):
+        office_image(b"not a zip", "docx", "0123456789ab")
+    with pytest.raises(CropError):
+        crop_png(b"%PDF-broken", page=1, bbox=(0.0, 0.0, 1.0, 1.0))
 
 
 def test_the_endpoint_serves_an_office_picture(client):
     from shared.file_storage import file_store
 
-    file_store().write_bytes("space1/raw/deck.pptx", _office("office_three_pictures.pptx"))
-    r = client.get("/pictures/crop", params={"file_key": "space1/raw/deck.pptx", "page": 2, "n": 2})
-    assert r.status_code == 200 and r.headers["content-type"] == "image/png"
-    assert client.get("/pictures/crop", params={"file_key": "space1/raw/deck.pptx", "page": 2}).status_code == 422
+    file_store().write_bytes("space1/raw/deck.pptx", _office("office_zorder.pptx"))
+    first = _docling_px("office_zorder.pptx")[0]
+    r = client.get("/pictures/crop", params={"file_key": "space1/raw/deck.pptx", "page": 1, "px": first})
+    assert r.status_code == 200 and _color(r.content) == (0, 0, 255)
+    assert client.get("/pictures/crop", params={"file_key": "space1/raw/deck.pptx", "page": 1}).status_code == 422

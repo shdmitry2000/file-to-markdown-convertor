@@ -87,7 +87,7 @@ constraint-dependencies = [
     "opencv-python>=5.1.0.95,<6",
     # >>> runtime pins: config/runtime-pins.txt (scripts/sync_runtime_pins.py writes this block)
     "openai==2.54.0",
-    "litellm==1.112.2",
+    "litellm==1.112.3",
     "fastapi==0.163.2",
     "starlette==1.8.0",
     "pydantic==2.14.4",

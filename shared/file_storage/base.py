@@ -80,6 +80,13 @@ class FileStore(ABC):
         """Just the keys — `list_entries` when size and mtime are not needed."""
         return [entry.key for entry in self.list_entries(prefix)]
 
+    def list_dirs(self, prefix: str) -> list[str]:
+        """Names of the folders directly under `prefix`, without listing what is in
+        them. This default walks everything; the backends override it cheaply."""
+        base = keys.normalize(prefix).rstrip("/") + "/"
+        return sorted({e.key[len(base):].split("/", 1)[0] for e in self.list_entries(prefix)
+                       if e.key.startswith(base) and "/" in e.key[len(base):]})
+
     @abstractmethod
     def delete(self, key: str) -> None:
         """Remove one key. Absent is success — deleting twice must not raise."""
@@ -179,6 +186,12 @@ class LocalFileStore(FileStore):
                 modified=stat.st_mtime,
             ))
         return sorted(entries, key=lambda e: e.key)
+
+    def list_dirs(self, prefix: str) -> list[str]:
+        root = self._path(prefix)
+        if not root.is_dir():
+            return []
+        return sorted(p.name for p in root.iterdir() if p.is_dir())
 
     def delete(self, key: str) -> None:
         self._path(key).unlink(missing_ok=True)

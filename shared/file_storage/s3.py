@@ -121,6 +121,17 @@ class S3FileStore(FileStore):
                 ))
         return sorted(entries, key=lambda e: e.key)
 
+    def list_dirs(self, prefix: str) -> list[str]:
+        # One delimited listing: the "folders" come back as CommonPrefixes, and the
+        # objects inside them are never listed.
+        object_prefix = self._object_prefix(prefix)
+        paginator = self._client.get_paginator("list_objects_v2")
+        names = set()
+        for page in paginator.paginate(Bucket=self._bucket, Prefix=object_prefix, Delimiter="/"):
+            for common in page.get("CommonPrefixes", []):
+                names.add(common["Prefix"][len(object_prefix):].rstrip("/"))
+        return sorted(n for n in names if n)
+
     def _pages(self, object_prefix: str) -> Iterator[dict]:
         paginator = self._client.get_paginator("list_objects_v2")
         yield from paginator.paginate(Bucket=self._bucket, Prefix=object_prefix)

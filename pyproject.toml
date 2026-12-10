@@ -80,6 +80,9 @@ constraint-dependencies = [
     # advisories check blocks them.
     "grpcio>=1.84.2",
     "mail-parser>=4.12.0",
+    # marko (via docling, .md input): 20 repository advisories published 2026-12-07
+    # (GHSA-42qf-prr9-84g8 hang, GHSA-qxfh-654q-vg35 exponential footnotes, ...), fixed in 2.2.6.
+    "marko>=2.2.6",
     # The Dockerfile swaps in opencv-python-headless at this exact version. Xray
     # (1.6.8.1): the 4.14.0.94 manylinux_2_28 wheel bundles AlmaLinux openssl-libs
     # 1.1.1k-17 (CVE-2026-84782 High, fix -18) and libgfortran 8.5.0-28; 5.1.0.95

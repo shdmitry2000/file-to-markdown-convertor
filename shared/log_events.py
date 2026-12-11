@@ -154,6 +154,7 @@ CATALOGUE: dict[str, tuple[str, int]] = {
     "database.unavailable": ("ops", E),
     "database.recovered": ("ops", W),
     "database.check": ("ops", W),
+    "database.login_refused": ("ops", E),
     "database.login_latched": ("ops", E),
     "llm.rate_limited": ("ops", E),
     "llm.daily_limit_reached": ("ops", E),

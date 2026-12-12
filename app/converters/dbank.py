@@ -5,8 +5,10 @@ Encodes, per page, the routing we benchmarked on 368_8.pdf and validated on the
 critical 224-page Bank Hapoalim report (duah_hapoalim.pdf):
 
 1. EVERY PAGE WITH TEXT IS KEPT, whatever its language. Only pages with an empty
-   text layer and no figure are skipped (logged). A page whose text layer is
-   unreadable (broken font encoding: mostly control characters) goes to the VLM.
+   text layer and (almost) no ink are skipped (logged); a page with no text layer
+   but drawn content (a cover whose title is vector shapes) goes to the VLM. A page
+   whose text layer is unreadable (broken font encoding: mostly control characters)
+   goes to the VLM.
    There used to be a Hebrew-ratio prefilter here; it emptied English PDFs and
    dropped Hebrew pages heavy with English terms (46-48% Hebrew).
 2. TABLE DETECTION via docling's layout model. A single cheap docling pass
@@ -80,6 +82,18 @@ _UNREADABLE_CTRL_RATIO = 0.20
 # into U+FFFD while the text layer has them (nabats 360: "10" -> "1\ufffd", "6" ->
 # "\ufffd", and the answer said 5 days). More than this many extra on a page -> VLM.
 _LOST_CHARS_MAX = 2
+
+# A page without a text layer is blank (skipped) below this share of non-white pixels
+# at 24 dpi; above it the VLM reads it. Measured: empty pages 0.0, a cover drawn as
+# vector shapes 0.039.
+_BLANK_INK_MAX = 0.005
+
+
+def _ink(page) -> float:
+    """Share of non-white pixels on the page, from a tiny grayscale render."""
+    pix = page.get_pixmap(dpi=24, colorspace=fitz.csGRAY)
+    samples = pix.samples
+    return sum(1 for v in samples if v < 230) / len(samples) if len(samples) else 0.0
 
 _PAGE_SEP = "\n\n---\n\n"
 # Each kept page starts with its ORIGINAL 1-based page number. Skipped (blank)
@@ -431,7 +445,13 @@ class DbankConverter(PDFConverter):
             return
 
         if not text.strip():
-            blank.append(i)
+            # No text layer is not an empty page: a cover whose title is drawn as vector
+            # shapes has none (tempo Q1/Q2 page 1 — company name and report date were
+            # dropped). Only a page with (almost) no ink is skipped.
+            if _ink(page) < _BLANK_INK_MAX:
+                blank.append(i)
+            else:
+                add_vlm(self._render(page), None, i, None, page, why="no text layer")
             return
 
         md, n_tables = self._docling_convert(str(pdf_path), page=i + 1)

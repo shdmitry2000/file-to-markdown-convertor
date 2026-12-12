@@ -26,6 +26,8 @@ def _page(text, image=False, rawdict=None):
     pg.rect.height = 842.0
     # big image (>10% of page) routes to VLM; empty list otherwise
     pg.get_image_info.return_value = [{"bbox": (0, 0, 500, 700)}] if image else []
+    # rendered for the ink check of a page with no text: white, so an empty page is blank
+    pg.get_pixmap.return_value.samples = bytes([255]) * 100
     return pg
 
 

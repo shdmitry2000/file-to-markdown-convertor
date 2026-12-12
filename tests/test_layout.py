@@ -198,3 +198,31 @@ def test_layout_is_refused_without_warm_workers(monkeypatch):
     worker._layout_task({"layout_id": "L1", "file_key": "s/raw/a.pdf", "page": 1}, Sock())
     (msg,) = sent
     assert msg["status"] == "failed" and "warm workers" in msg["error"] and msg["layout_id"] == "L1"
+
+
+def _cover_doc(doc):
+    """Text pages plus a cover with no text layer: its 'title' is filled vector shapes."""
+    cover = doc.new_page()
+    for k in range(6):  # ~ a drawn title line and a logo, ~4% of the page
+        cover.draw_rect(fitz.Rect(150 + k * 50, 300, 190 + k * 50, 340), fill=(0.1, 0.2, 0.5), color=None)
+    cover.draw_circle(fitz.Point(300, 150), 40, fill=(0.8, 0.1, 0.1), color=None)
+    for _ in range(3):
+        doc.new_page().insert_text((72, 72), "Annual report " * 8, fontsize=11)
+    speck = doc.new_page()
+    speck.draw_rect(fitz.Rect(300, 800, 302, 802), fill=(0, 0, 0), color=None)  # a dot: still empty
+
+
+def test_a_page_drawn_without_a_text_layer_goes_to_the_vlm(dbank, tmp_path):
+    path = _pdf(tmp_path, _cover_doc)
+    assert dbank.page_layout(path, 1)["route"] == {"lane": "vlm", "why": "no text layer"}
+    assert dbank.page_layout(path, 5)["route"]["lane"] == "blank"
+
+
+def test_a_drawn_cover_is_kept_in_the_conversion(tmp_path):
+    from app.converters.dbank import DbankConverter
+
+    conv = DbankConverter(vlm=object())
+    conv._transcribe_checked = lambda img, runs, i: f"VLM page {i + 1}"
+    md = conv.convert(_pdf(tmp_path, _cover_doc))
+    assert md.startswith("<!-- page 1 -->\n\nVLM page 1")
+    assert "<!-- page 5 -->" not in md   # the speck page is still skipped

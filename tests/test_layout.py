@@ -165,3 +165,36 @@ def test_layout_refuses(client, body, code):
 
 def test_an_unknown_layout_id_is_404(client):
     assert client.get("/layout/nope").status_code == 404
+
+
+def test_a_file_replaced_at_the_same_path_is_read_again(dbank, tmp_path):
+    """pvc keeps a re-uploaded file's path: the cached docling batch must not answer for it."""
+    import os
+    import time
+
+    def prose(doc):
+        doc.new_page().insert_text((72, 72), "Annual report " * 8, fontsize=11)
+
+    path = _pdf(tmp_path, prose)
+    assert dbank.page_layout(path, 1)["tables"] == []
+    time.sleep(0.01)
+    (tmp_path / "new").mkdir()
+    os.replace(_pdf(tmp_path / "new", _table_doc), path)
+    out = dbank.page_layout(path, 1)
+    assert out["route"] == {"lane": "vlm", "why": "table"} and len(out["tables"]) == 1
+
+
+def test_layout_is_refused_without_warm_workers(monkeypatch):
+    """Inline, docling would run in the worker process with no timeout."""
+    from app.workers import worker
+
+    monkeypatch.setenv("DOCLING_WARM_WORKER", "false")
+    sent = []
+
+    class Sock:
+        def send_json(self, msg):
+            sent.append(msg)
+
+    worker._layout_task({"layout_id": "L1", "file_key": "s/raw/a.pdf", "page": 1}, Sock())
+    (msg,) = sent
+    assert msg["status"] == "failed" and "warm workers" in msg["error"] and msg["layout_id"] == "L1"

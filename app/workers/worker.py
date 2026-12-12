@@ -1012,7 +1012,7 @@ def _warm_dbank_loop(in_q, out_q) -> None:
         job = in_q.get()
         if job is None:
             return
-        if job[0] == "layout":
+        if len(job) == 3 and job[0] == "layout":
             _, file_path, page = job
             try:
                 if layout is None:
@@ -1063,24 +1063,24 @@ _WARM_DBANK = _WarmDbankWorker()
 
 def _layout_task(task: dict, result_sender_socket) -> None:
     """A `layout` task: one page of an original, for the Inspect overlay. Runs in the
-    warm dbank child (its memory budget applies) or, with warm workers off, inline."""
+    warm dbank child, under its timeout and memory budget. The other warm child is left
+    loaded: a one-page job, and stopping docling for each page viewed would cold-start
+    a docling ingest's next file. With warm workers off it is refused: inline, docling
+    would run in this process with no timeout."""
     layout_id, page = task["layout_id"], int(task["page"])
     reply = {"type": "layout", "layout_id": layout_id}
     try:
+        if not _warm_enabled():
+            raise RuntimeError("the layout overlay needs warm workers (DOCLING_WARM_WORKER is off)")
         from app import storage
         store = storage.file_store()
         if store is None:
             raise RuntimeError("storage keys unavailable in this build")
         with store.materialize(task["file_key"]) as local:
-            if _warm_enabled():
-                _stop_other_warm(_WARM_DBANK)
-                try:
-                    layout = _WARM_DBANK.layout(str(local), layout_id, page, _read_timeout_seconds())
-                finally:
-                    _enforce_warm_budget(_WARM_DBANK)
-            else:
-                from app.converters.dbank import DbankConverter
-                layout = DbankConverter(table_structure=True).page_layout(Path(local), page)
+            try:
+                layout = _WARM_DBANK.layout(str(local), layout_id, page, _read_timeout_seconds())
+            finally:
+                _enforce_warm_budget(_WARM_DBANK)
         reply.update(status="completed", layout=layout)
     except Exception as e:  # noqa: BLE001 — reported to the caller, the worker goes on
         logger.warning("[%s] layout of %s page %s failed: %s", layout_id, task.get("file_key"), page, e)

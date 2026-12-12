@@ -213,7 +213,11 @@ class DbankConverter(PDFConverter):
         layout model still detects tables and those pages go to the VLM.
         """
         page = page or 1
-        if self._batch is None or self._batch[0] != pdf_path or not self._batch[1] <= page <= self._batch[2]:
+        # The file's size and mtime with its path: on the pvc backend a re-upload under
+        # the same name keeps the path, and its old batch must not answer for it.
+        st = os.stat(pdf_path)
+        source = (pdf_path, st.st_mtime_ns, st.st_size)
+        if self._batch is None or self._batch[0] != source or not self._batch[1] <= page <= self._batch[2]:
             if self._docling is None:
                 from .docling_options import pdf_converter
                 # Threads follow the container's CPU limit (DOCLING_CPU_THREADS overrides).
@@ -225,7 +229,7 @@ class DbankConverter(PDFConverter):
                 if self._tables_first and doc.tables:
                     from .table_rebuild import rebuild
                     rebuild(doc, pdf)
-            self._batch, self._last_doc = (pdf_path, page, last), doc
+            self._batch, self._last_doc = (source, page, last), doc
         doc = self._last_doc
         from .image_ids import annotate_images
         md = annotate_images(doc.export_to_markdown(page_no=page), doc, page=page)
@@ -412,12 +416,12 @@ class DbankConverter(PDFConverter):
         page = doc[i]
         text = page.get_text()
 
-        if scanned or self._has_significant_image(page) or _control_ratio(text) >= _UNREADABLE_CTRL_RATIO:
+        picture = not scanned and self._has_significant_image(page)
+        if scanned or picture or _control_ratio(text) >= _UNREADABLE_CTRL_RATIO:
             # No check: a scanned page has no text layer, figures in an image page
             # carry numbers the text layer does not have, and an unreadable text
             # layer has no trustworthy numbers.
-            why = ("scanned" if scanned else "picture" if self._has_significant_image(page)
-                   else "unreadable text layer")
+            why = "scanned" if scanned else "picture" if picture else "unreadable text layer"
             add_vlm(self._render(page), None, i, None, page, why=why)
             return
 
@@ -475,6 +479,9 @@ class DbankConverter(PDFConverter):
         with the VLM left out (nothing is sent); the boxes are docling's layout."""
         from .layout import page_boxes
 
+        # One page per docling call: the overlay asks for one page, and a 40-page
+        # TableFormer batch per request held a worker ahead of every queued conversion.
+        self._batch_pages = 1
         route: dict = {}
 
         def record(img_b64, runs, page_i, docling_md, page=None, why=""):

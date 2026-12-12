@@ -1,6 +1,6 @@
 from fastapi import FastAPI, Form, HTTPException, UploadFile, File
 from fastapi.responses import Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 import zmq
 import uuid
 import os
@@ -237,6 +237,10 @@ last_completion_timestamp = time.time()  # Track last successful conversion
 chunk_status_db: Dict[str, str] = {}
 chunk_results_db: Dict[str, Dict] = {}  # Stores chunk results
 
+# Inspect layout overlay tasks: one page of an original each (POST /layout).
+layout_status_db: Dict[str, str] = {}
+layout_results_db: Dict[str, Dict] = {}
+
 # ZeroMQ setup
 context = zmq.Context()
 
@@ -258,6 +262,9 @@ def _fail_task(task: dict, error: str) -> None:
     if task.get("type") == "chunk":
         _apply_result({"type": "chunk", "chunk_id": task.get("chunk_id"),
                        "status": "failed", "error": error, "retryable": True})
+    elif task.get("type") == "layout":
+        _apply_result({"type": "layout", "layout_id": task.get("layout_id"),
+                       "status": "failed", "error": error})
     else:
         _apply_result({"conversion_id": task.get("conversion_id"),
                        "status": "failed", "error": error, "retryable": True})
@@ -275,7 +282,7 @@ class WorkerUnavailable(Exception):
     """No worker has been seen for NO_WORKER_SECONDS."""
 
 
-def enqueue_task(task: dict) -> None:
+def enqueue_task(task: dict, front: bool = False) -> None:
     """Queue *task* for the next free worker. Never blocks.
 
     Refused up front when no worker has asked for work in NO_WORKER_SECONDS: the
@@ -284,7 +291,7 @@ def enqueue_task(task: dict) -> None:
     """
     if not dispatcher.has_live_worker():
         raise WorkerUnavailable()
-    dispatcher.submit(task)
+    dispatcher.submit(task, front=front)
 
 
 def _no_worker_error() -> HTTPException:
@@ -318,6 +325,16 @@ def _apply_result(result: dict) -> None:
                 d = conversion_details_db.get(job_id)
                 if isinstance(d, dict):
                     d["pages_done"] = result["pages_done"]
+        return
+
+    if result_type == "layout":
+        layout_id = result.get("layout_id")
+        status = result.get("status")
+        if isinstance(layout_id, str) and isinstance(status, str):
+            layout_status_db[layout_id] = status
+            # Merged: the request recorded file_key and page (the gateway checks the space).
+            layout_results_db[layout_id] = {**layout_results_db.get(layout_id, {}), **result}
+            dispatcher.note_done(layout_id)
         return
 
     if result_type == "chunk":
@@ -627,6 +644,57 @@ async def picture_crop(file_key: str, page: Optional[int] = None, bbox: Optional
                     headers={"Cache-Control": "private, max-age=300"})
 
 
+class LayoutRequest(BaseModel):
+    file_key: str
+    page: int = Field(ge=1)
+
+
+@app.post("/layout")
+async def submit_layout(request: LayoutRequest):
+    """One page of a PDF original for the Inspect layout overlay: dbank's route for the
+    page and docling's boxes (app/converters/layout.py). Runs on a worker, which has
+    docling loaded, ahead of queued conversions; poll GET /layout/{layout_id}. Nothing
+    is stored. Internal only (X-Internal-Auth)."""
+    try:
+        key = storage.normalize_key(request.file_key)
+    except storage.StorageUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not key.lower().endswith(".pdf"):
+        raise HTTPException(status_code=415, detail="the layout overlay reads PDF originals only")
+    store = storage.file_store()
+    if store is None:
+        raise HTTPException(status_code=503, detail="storage keys unavailable in this build")
+    if not store.exists(key):
+        raise HTTPException(status_code=404, detail=f"File not found in storage at key {key!r}")
+    layout_id = str(uuid.uuid4())
+    try:
+        enqueue_task({"type": "layout", "layout_id": layout_id, "file_key": key,
+                      "page": request.page}, front=True)
+    except WorkerUnavailable:
+        raise _no_worker_error()
+    _prune_finished_records()
+    layout_status_db[layout_id] = "pending"
+    layout_results_db[layout_id] = {"file_key": key, "page": request.page}
+    return {"layout_id": layout_id, "status": "pending"}
+
+
+@app.get("/layout/{layout_id}")
+async def get_layout(layout_id: str):
+    """``status`` pending (with the dispatcher's queue position or worker) / completed
+    (``layout``) / failed (``error``); ``file_key`` and ``page`` as requested."""
+    status = layout_status_db.get(layout_id)
+    if status is None:
+        raise HTTPException(status_code=404, detail="layout id not found")
+    record = layout_results_db.get(layout_id, {})
+    out: Dict[str, Any] = {"layout_id": layout_id, "status": status,
+                           **{k: record[k] for k in ("file_key", "page", "layout", "error") if k in record}}
+    if status == "pending":
+        out.update(dispatcher.state(layout_id) or {})
+    return out
+
+
 @app.get("/convert/{conversion_id}")
 async def get_status(conversion_id: str):
     logger.info(f"Request for status of conversion ID: {conversion_id}")
@@ -765,6 +833,7 @@ def _prune_finished_records() -> None:
         for name in [n for n, cid in latest_conversion_by_name.items() if cid in dropped]:
             del latest_conversion_by_name[name]
     _drop_oldest_finished(chunk_status_db, _MAX_FINISHED_CHUNKS, chunk_results_db)
+    _drop_oldest_finished(layout_status_db, _MAX_FINISHED_CHUNKS, layout_results_db)
 
 
 def _prune_converted_outputs() -> None:

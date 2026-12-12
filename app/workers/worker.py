@@ -891,11 +891,11 @@ class _WarmWorker:
             self._start(opts)
 
     def _convert(self, file_path: str, conversion_id: str, timeout_seconds: int,
-                 llm_connector: dict | None, opts: tuple) -> dict:
+                 llm_connector: dict | None, opts: tuple, job: tuple | None = None) -> dict:
         with self._lock:
             self._ensure(opts)
             self._job_started()
-            self._in.put((file_path, llm_connector))
+            self._in.put(job or (file_path, llm_connector))
             item, reason = _await_warm_result(self._out, self._proc, timeout_seconds,
                                               conversion_id, progress=self._progress())
             if reason == "cancelled":
@@ -1007,10 +1007,22 @@ def _warm_dbank_loop(in_q, out_q) -> None:
         out_q.put(("init_error", str(e), traceback.format_exc()))
         return
 
+    layout = None  # the Inspect overlay's converter: TableFormer on, built on first use
     while True:
         job = in_q.get()
         if job is None:
             return
+        if job[0] == "layout":
+            _, file_path, page = job
+            try:
+                if layout is None:
+                    layout = DbankConverter(table_structure=True)
+                reply = ("success", layout.page_layout(Path(file_path), page))
+            except Exception as e:
+                reply = ("error", str(e), traceback.format_exc())
+            _release_freed_memory()
+            out_q.put(reply)
+            continue
         file_path, llm_connector = job
         try:
             from app.converters import vlm_lane
@@ -1040,8 +1052,40 @@ class _WarmDbankWorker(_WarmWorker):
                 llm_connector: dict | None = None) -> dict:
         return self._convert(file_path, conversion_id, timeout_seconds, llm_connector, ())
 
+    def layout(self, file_path: str, layout_id: str, page: int, timeout_seconds: int) -> dict:
+        """One page's route and boxes (DbankConverter.page_layout) — the Inspect overlay."""
+        return self._convert(file_path, layout_id, timeout_seconds, None, (),
+                             job=("layout", file_path, page))
+
 
 _WARM_DBANK = _WarmDbankWorker()
+
+
+def _layout_task(task: dict, result_sender_socket) -> None:
+    """A `layout` task: one page of an original, for the Inspect overlay. Runs in the
+    warm dbank child (its memory budget applies) or, with warm workers off, inline."""
+    layout_id, page = task["layout_id"], int(task["page"])
+    reply = {"type": "layout", "layout_id": layout_id}
+    try:
+        from app import storage
+        store = storage.file_store()
+        if store is None:
+            raise RuntimeError("storage keys unavailable in this build")
+        with store.materialize(task["file_key"]) as local:
+            if _warm_enabled():
+                _stop_other_warm(_WARM_DBANK)
+                try:
+                    layout = _WARM_DBANK.layout(str(local), layout_id, page, _read_timeout_seconds())
+                finally:
+                    _enforce_warm_budget(_WARM_DBANK)
+            else:
+                from app.converters.dbank import DbankConverter
+                layout = DbankConverter(table_structure=True).page_layout(Path(local), page)
+        reply.update(status="completed", layout=layout)
+    except Exception as e:  # noqa: BLE001 — reported to the caller, the worker goes on
+        logger.warning("[%s] layout of %s page %s failed: %s", layout_id, task.get("file_key"), page, e)
+        reply.update(status="failed", error=str(e)[:500])
+    result_sender_socket.send_json(reply)
 
 
 def _dbank_reads_natively(file_path: str) -> bool | None:
@@ -1748,7 +1792,7 @@ def _serve(context, task_receiver_socket, result_sender_socket, result_address,
         if heartbeat[0] is not None:
             heartbeat[0].stop()
         task = _next_task(task_receiver_socket, worker_id, finished)
-        finished = task.get("chunk_id") or task.get("conversion_id")
+        finished = task.get("chunk_id") or task.get("conversion_id") or task.get("layout_id")
         heartbeat[0] = _Heartbeat(context, result_address, worker_id, finished)
         heartbeat[0].start()
         try:
@@ -1812,6 +1856,8 @@ def _serve(context, task_receiver_socket, result_sender_socket, result_address,
                 chunker_type = task.get("chunker", "docling_hybrid")
                 params = task.get("params", {})
                 chunk_file(file_path, chunk_id, result_sender_socket, chunker_type, params)
+            elif task_type == "layout":
+                _layout_task(task, result_sender_socket)
             else:
                 logger.error(f"Unknown task type: {task_type}")
                 # Send error response (need an ID field)
@@ -1831,6 +1877,9 @@ def _serve(context, task_receiver_socket, result_sender_socket, result_address,
                 if task.get("type", "convert") == "convert" and task.get("conversion_id"):
                     _fail_conversion(task["conversion_id"], result_sender_socket,
                                      f"worker error: {e}")
+                elif task.get("type") == "layout":
+                    result_sender_socket.send_json({"type": "layout", "layout_id": task.get("layout_id"),
+                                                    "status": "failed", "error": f"worker error: {e}"})
                 else:
                     # type=chunk: the API applies a chunk result only with it
                     # (_apply_result); without it the caller waited for the watchdog.

@@ -36,7 +36,12 @@ logger = logging.getLogger(__name__)
 
 
 def task_id(task: dict) -> str:
-    return task.get("chunk_id") if task.get("type") == "chunk" else task.get("conversion_id")
+    kind = task.get("type")
+    if kind == "chunk":
+        return task.get("chunk_id")
+    if kind == "layout":
+        return task.get("layout_id")
+    return task.get("conversion_id")
 
 
 @dataclass
@@ -92,9 +97,12 @@ class Dispatcher:
         with self._lock:
             return self.clock() - self._last_worker_seen < self.no_worker_s
 
-    def submit(self, task: dict) -> None:
+    def submit(self, task: dict, front: bool = False) -> None:
+        """Queue *task*; ``front`` puts it before the waiting conversions (a person is
+        waiting on it in the UI, a batch ingest is not)."""
         with self._lock:
-            self._queue.append(_Queued(task, self.clock()))
+            q = _Queued(task, self.clock())
+            self._queue.appendleft(q) if front else self._queue.append(q)
 
     def note_progress(self, job_id: str) -> None:
         """A heartbeat or status update for *job_id*: the task is still moving."""

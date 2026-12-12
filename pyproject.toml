@@ -1,6 +1,6 @@
 [project]
 name = "file-to-markdown-convertor"
-version = "1.7.1"
+version = "1.7.1.1"
 description = "Centralized PDF to Markdown conversion service"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -90,7 +90,7 @@ constraint-dependencies = [
     "opencv-python>=5.1.0.95,<6",
     # >>> runtime pins: config/runtime-pins.txt (scripts/sync_runtime_pins.py writes this block)
     "openai==2.54.0",
-    "litellm==1.112.4",
+    "litellm==1.112.5",
     "fastapi==0.163.2",
     "starlette==1.8.0",
     "pydantic==2.14.4",

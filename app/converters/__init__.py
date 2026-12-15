@@ -10,6 +10,7 @@ from .docling import DoclingConverter
 from .dbank import DbankConverter
 from .excel import ExcelConverter
 from .slides import SlidesConverter
+from .diagram import DiagramConverter
 
 __all__ = [
     "PDFConverter",
@@ -20,4 +21,5 @@ __all__ = [
     "DbankConverter",
     "ExcelConverter",
     "SlidesConverter",
+    "DiagramConverter",
 ]

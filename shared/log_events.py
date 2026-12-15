@@ -118,6 +118,7 @@ CATALOGUE: dict[str, tuple[str, int]] = {
     "eval.results_deleted": ("data", W),
     "labels.saved": ("data", W),
     "labels.deleted": ("data", W),
+    "space_lab.action_confirmed": ("data", W),
     # F. audit control
     "audit.purged": ("audit", W),
     "audit.enabled": ("audit", I),

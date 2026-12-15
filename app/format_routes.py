@@ -11,12 +11,16 @@ from pathlib import Path
 
 # Formats with a converter of their own when the caller names none: workbooks
 # (legacy .xls too, read with xlrd) go to the formula-aware excel converter.
+# Diagram files (.drawio/.bpmn/.vsdx) go to the diagram converter.
 # Everything else goes to docling; markitdown is not used. The ingest client's
 # rule is shared/rag_core/converter_routing.py in the main repo.
 FORMAT_ROUTES: dict[str, str] = {
     ".xlsx": "excel",
     ".xlsm": "excel",
     ".xls": "excel",
+    ".drawio": "diagram",
+    ".bpmn": "diagram",
+    ".vsdx": "diagram",
 }
 
 DEFAULT_CONVERTER = "docling"

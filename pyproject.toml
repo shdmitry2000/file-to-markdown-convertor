@@ -48,12 +48,14 @@ dependencies = [
 # pillow<13 and litellm pins filelock<4 -- so they are overridden, not constrained.
 override-dependencies = [
     "pillow>=13.0.0",
-    "filelock>=4.2.1",
+    "filelock>=4.4.2",
     # GHSA-6m5v-9gmr-5665 (fix 17.4): docling 2.142 and google-genai cap websockets<17;
     # only their service clients use it, the converter does not.
     "websockets>=17.4",
 ]
 constraint-dependencies = [
+    # PyYAML CVE-2026-142207 (Medium), fixed in 6.0.5.
+    "pyyaml>=6.0.5",
     "aiohttp>=3.14.4",
     "cryptography>=50.0.0",
     "starlette>=1.3.1",
@@ -78,7 +80,7 @@ constraint-dependencies = [
     "anyio>=4.14.2",
     # Repository advisories (2026-10-27..30), in no public feed yet: the gate's
     # advisories check blocks them.
-    "grpcio>=1.84.2",
+    "grpcio>=1.85.5",
     "mail-parser>=4.12.0",
     # marko (via docling, .md input): 20 repository advisories published 2026-12-07
     # (GHSA-42qf-prr9-84g8 hang, GHSA-qxfh-654q-vg35 exponential footnotes, ...), fixed in 2.2.6.

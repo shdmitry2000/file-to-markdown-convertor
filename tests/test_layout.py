@@ -85,7 +85,7 @@ def test_routing_splits_without_changing_the_conversion(tmp_path):
             return "| a |\n|---|\n| 111 |"
 
     conv = DbankConverter(vlm=FakeVLM())
-    conv._transcribe_checked = lambda img, runs, i: seen.append((i, bool(runs))) or "TABLE"
+    conv._transcribe_checked = lambda img, runs, i, picture: seen.append((i, bool(runs))) or "TABLE"
     md = conv.convert(_pdf(tmp_path, _table_doc))
     assert seen == [(0, True)]
     assert md.startswith("<!-- page 1 -->") and "TABLE" in md
@@ -222,7 +222,7 @@ def test_a_drawn_cover_is_kept_in_the_conversion(tmp_path):
     from app.converters.dbank import DbankConverter
 
     conv = DbankConverter(vlm=object())
-    conv._transcribe_checked = lambda img, runs, i: f"VLM page {i + 1}"
+    conv._transcribe_checked = lambda img, runs, i, picture: f"VLM page {i + 1}"
     md = conv.convert(_pdf(tmp_path, _cover_doc))
     assert md.startswith("<!-- page 1 -->\n\nVLM page 1")
     assert "<!-- page 5 -->" not in md   # the speck page is still skipped

@@ -2,6 +2,7 @@ import zmq
 import socket
 import json
 import os
+import sys
 import time
 import multiprocessing
 import threading
@@ -584,12 +585,19 @@ def _stop_other_warm(current) -> None:
 
 
 def _release_freed_memory() -> None:
-    """Hand freed heap back to the OS (glibc only). A long-lived child otherwise
-    keeps the RSS of its largest document long after the document is done."""
+    """Hand freed heap back to the OS (glibc), and torch's cached GPU memory on a Mac.
+    A long-lived child otherwise keeps the RSS of its largest document long after the
+    document is done; on a Mac that is ~2.2 GB of GPU cache per child."""
     try:
         import ctypes
         ctypes.CDLL("libc.so.6").malloc_trim(0)
     except Exception:  # noqa: BLE001 — macOS / musl: nothing to trim
+        pass
+    try:
+        torch = sys.modules.get("torch")   # never loaded just for this
+        if torch is not None and torch.backends.mps.is_available():
+            torch.mps.empty_cache()
+    except Exception:  # noqa: BLE001 — a failed release must never fail the job
         pass
 
 
@@ -620,6 +628,7 @@ def _prewarm_convert(convert_fn, label: str) -> None:
                 pass
     except Exception as e:
         logger.warning("%s pre-warm convert failed; models load on first job: %s", label, e)
+    _release_freed_memory()
 
 
 def _install_page_progress(stage_events, pages_done) -> None:

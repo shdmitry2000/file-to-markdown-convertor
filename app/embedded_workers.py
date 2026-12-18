@@ -32,6 +32,10 @@ _POLL_SECONDS = 2.0
 _BACKOFF_START = 5.0
 _BACKOFF_MAX = 60.0
 _STOP_GRACE_SECONDS = 10.0
+# Workers share the pod's CPU limit with uvicorn. At a lower priority their model
+# loading and conversions cannot starve /health, so the liveness probe does not
+# restart a busy pod. Processes a worker starts inherit it.
+WORKER_NICE = 10
 
 
 def configured_count() -> int:
@@ -73,6 +77,10 @@ class EmbeddedWorkers:
         try:
             self._procs[slot] = self._popen(self._command, env=env)
             logger.info("embedded worker %d started (pid %s)", slot, self._procs[slot].pid)
+            try:
+                os.setpriority(os.PRIO_PROCESS, self._procs[slot].pid, WORKER_NICE)
+            except OSError as exc:
+                logger.warning("embedded worker %d: could not lower its priority: %s", slot, exc)
         except OSError as exc:
             self._procs[slot] = None
             self._next_start[slot] = time.monotonic() + self._backoff[slot]

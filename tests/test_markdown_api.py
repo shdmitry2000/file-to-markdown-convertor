@@ -347,3 +347,4 @@ def test_probe_paths_need_no_internal_token(client, monkeypatch):
     monkeypatch.setenv("INTERNAL_SERVICE_TOKEN", "secret")
     for path in ("/health", "/health/live", "/health/ready"):
         assert client.get(path).status_code == 200, path
+    assert client.get("/convert/x").status_code == 403

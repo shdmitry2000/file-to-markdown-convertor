@@ -94,7 +94,7 @@ constraint-dependencies = [
     "openai==2.54.0",
     "litellm==1.112.9",
     "fastapi==0.163.2",
-    "starlette==1.11.1",
+    "starlette==1.11.2",
     "pydantic==2.14.4",
     "uvicorn==0.54.0",
     "httpx==0.28.1",

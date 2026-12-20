@@ -170,6 +170,12 @@ CATALOGUE: dict[str, tuple[str, int]] = {
     "storage.volume_full": ("ops", E),
     "storage.leftover_dropped": ("ops", W),
     "storage.leftover_folder_removed": ("ops", W),
+    # module starts (shared/health_probe.py): restarted/crashed = killed inside its pod
+    "module.first_start": ("ops", I),
+    "module.upgraded": ("ops", I),
+    "module.redeployed": ("ops", I),
+    "module.restarted": ("ops", W),
+    "module.crashed": ("ops", W),
 }
 
 _SECRET_LAST = {"token", "secret", "password", "passwd", "pwd", "credential", "credentials",

@@ -328,22 +328,32 @@ def test_worker_updates_keep_the_request_details():
 def test_health_live_answers_without_checking_anything(client):
     response = client.get("/health/live")
     assert response.status_code == 200
-    assert response.json() == {"status": "alive"}
+    body = response.json()
+    assert body["status"] == "alive" and body["service"] == "markdown-api" and "start" in body
 
 
 def test_health_ready_follows_the_worker_threads(client, monkeypatch):
     import app.api.main as main
-
     assert client.get("/health/ready").status_code == 200
     monkeypatch.setattr(main, "_threads_alive", lambda: False)
     response = client.get("/health/ready")
     assert response.status_code == 503
-    assert response.json() == {"status": "not_ready"}
+    assert response.json()["status"] == "not_ready"
+    assert response.json()["checks"] == {"dispatch": False}
     # liveness must not follow: a restart is not the fix for a probe that waits
     assert client.get("/health/live").status_code == 200
+
+
+def test_old_health_is_unchanged_but_marked_deprecated(client):
+    """Preprod probes still point at /health: same answer, plus the Deprecation header."""
+    old = client.get("/health")
+    assert old.status_code == 200
+    assert old.headers["deprecation"] == "true"
+    assert "deprecation" not in client.get("/health/ready").headers
 
 
 def test_probe_paths_need_no_internal_token(client, monkeypatch):
     monkeypatch.setenv("INTERNAL_SERVICE_TOKEN", "secret")
     for path in ("/health", "/health/live", "/health/ready"):
         assert client.get(path).status_code == 200, path
+    assert client.get("/convert/x").status_code == 403

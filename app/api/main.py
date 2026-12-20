@@ -15,6 +15,7 @@ from pathlib import Path
 from contextlib import asynccontextmanager
 
 from app import __version__, embedded_workers, llm_settings, storage
+from shared.health_probe import install_health
 
 # One JSON line per record on stdout, like every pod: Splunk alerts on it.
 # LOG_LEVEL / LOG_FORMAT / SERVICE_NAME override.
@@ -1483,25 +1484,17 @@ def _threads_alive() -> bool:
     return all(t is not None and t.is_alive() for t in (_listener_thread, _dispatcher_thread))
 
 
-@app.get("/health/live")
-async def health_live():
-    """Liveness and startup probes: the process answers HTTP. Checks nothing else,
-    so a busy worker or a slow volume never gets the pod restarted."""
-    return {"status": "alive"}
+async def _workers_ready() -> bool:
+    return _threads_alive()
 
 
-@app.get("/health/ready")
-async def health_ready(response: Response):
-    """Readiness probe: 503 when the listener or dispatcher thread is dead, the same
-    rule as /health. A connected worker is not required: the separate worker
-    Deployment reaches this API through its Service, which drops a not-ready pod."""
-    ready = _threads_alive()
-    if not ready:
-        response.status_code = 503
-    return {"status": "ready" if ready else "not_ready"}
+# /health/live + /health/ready, the same in every module (shared/health_probe.py).
+# A connected worker is not required for ready: the separate worker Deployment
+# reaches this API through its Service, which drops a not-ready pod.
+install_health(app, "markdown-api", checks={"dispatch": _workers_ready})
 
 
-@app.get("/health")
+@app.get("/health", deprecated=True)
 async def health_check(response: Response):
     """Health check endpoint for monitoring with diagnostic information."""
     # Check if paths are accessible

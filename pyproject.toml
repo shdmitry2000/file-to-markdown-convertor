@@ -62,7 +62,7 @@ constraint-dependencies = [
     "python-multipart>=0.0.37",
     "urllib3>=2.8.0",
     "pyjwt>=2.15.0",
-    "soupsieve>=4.1.1",
+    "soupsieve>=4.1.6",
     "lxml>=6.2.1",
     "idna>=3.15",
     "requests>=2.33.0",
@@ -102,6 +102,7 @@ constraint-dependencies = [
     "tiktoken==0.14.0",
     "oracledb==26.0.1",
     "langchain-core==1.7.7",
+    "soupsieve==4.1.6",
     # <<< runtime pins
 ]
 index-url = "https://pypi.org/simple"

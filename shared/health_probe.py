@@ -333,14 +333,14 @@ def _record(version, container, start, *, clean: bool) -> dict:
             "memory_mb": used, "memory_limit_mb": limit, "hung_since": _hung_since()}
 
 
+#: When the event loop stopped answering (epoch s), from a module that runs a loop
+#: watchdog (templates set it): a "crashed" start after it was a liveness kill after a
+#: hang, not an OOM kill.
+blocked_since: Callable[[], Optional[float]] = lambda: None
+
+
 def _hung_since() -> Optional[str]:
-    """When the event loop stopped answering (templates run a loop watchdog): with it, a
-    "crashed" start was a liveness kill after a hang, not an OOM kill."""
-    try:
-        from shared.rag_core import loop_watchdog
-    except ImportError:  # the converter has no watchdog
-        return None
-    since = loop_watchdog.blocked_since()
+    since = blocked_since()
     return datetime.fromtimestamp(since, timezone.utc).isoformat(timespec="seconds") if since else None
 
 

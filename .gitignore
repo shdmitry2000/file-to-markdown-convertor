@@ -11,3 +11,4 @@ bench_out/
 # Local runtime data and the graphify knowledge graph — never source.
 data/
 graphify-out/
+.docling-models/

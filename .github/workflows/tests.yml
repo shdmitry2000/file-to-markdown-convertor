@@ -1,0 +1,40 @@
+name: tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      # Docling loads its models from here, never from the network (as in the Dockerfile).
+      DOCLING_ARTIFACTS_PATH: ${{ github.workspace }}/.docling-models
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - run: uv sync --frozen --extra test
+      - uses: actions/cache@v4
+        with:
+          path: .docling-models
+          key: docling-models-${{ hashFiles('uv.lock') }}
+      # Layout + table structure, without OCR: the same models the Dockerfile bakes in.
+      - name: Docling models
+        run: |
+          [ -d .docling-models ] && [ -n "$(ls -A .docling-models)" ] && exit 0
+          uv run --frozen python -c "
+          from pathlib import Path
+          from docling.utils.model_downloader import download_models
+          download_models(output_dir=Path('.docling-models'), with_layout=True, with_tableformer=True,
+                          with_code_formula=False, with_picture_classifier=False, with_rapidocr=False)
+          "
+      - run: uv run --frozen --extra test pytest tests/ -q

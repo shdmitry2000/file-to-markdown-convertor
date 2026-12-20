@@ -268,6 +268,27 @@ def test_value_in_the_wrong_column_flagged_when_retry_fails():
     assert "<!-- dbank: table cells not where the page has them: 1375592 not in column 2" in out
 
 
+def test_wrong_number_on_a_picture_page_fixed_by_retry():
+    # Strauss Q1 2024 page 124: 332,559 for 332,359 went through, the page has a picture
+    out, _, vlm = _run([_page(HEB, image=True, rawdict=TABLE)], (HEB, 0),
+                       vlm_outputs=["| 91,394 | 1,536,991 |", "| 91,394 | 1,536,691 |"])
+    assert vlm.transcribe_page.call_count == 2
+    assert "1,536,691" in out and "dbank:" not in out
+
+
+def test_numbers_in_a_figure_description_are_not_checked():
+    out, _, vlm = _run([_page(HEB, image=True, rawdict=TABLE)], (HEB, 0),
+                       vlm_outputs=["| 91,394 |\n\n![chart: sales [NIS]\n2,345 and 6,789](image)"])
+    assert vlm.transcribe_page.call_count == 1 and "dbank:" not in out
+
+
+def test_numbers_inside_a_letterhead_image_are_not_flagged():
+    # Amram annual 2024 page 185: the auditor's phone list is an image
+    out, _, vlm = _run([_page(HEB, image=True, rawdict=TABLE)], (HEB, 0),
+                       vlm_outputs=["| 91,394 | 1,536,691 |\n\n03-6085555"])
+    assert vlm.transcribe_page.call_count == 1 and "dbank:" not in out
+
+
 def test_scanned_page_is_not_number_checked():
     # no text layer -> nothing to check against -> one call, no flag
     out, _, vlm = _run([_page("")], (HEB, 0), vlm_outputs=["| 1,536,991 |"])

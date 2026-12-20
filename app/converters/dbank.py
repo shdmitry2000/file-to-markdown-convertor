@@ -38,6 +38,9 @@ critical 224-page Bank Hapoalim report (duah_hapoalim.pdf):
    the page into chunks. The same pass runs the TABLE CHECK (table_check.py):
    each number in a markdown table must sit in its row and column on the page,
    which catches a right number in the wrong cell — invisible to the number check.
+   A page with a large picture gets the number check only, outside the VLM's
+   description of the figure, and only when a number of the page is missing from
+   the answer: a chart's or letterhead's numbers are often not in the text layer.
 6. EMPTY VLM ANSWER: Vertex can block a harmless page outright (finish reason
    content_filter, promptFeedback SAFETY, not switchable via safety_settings).
    The page is asked once more; if it is still empty, a page docling already
@@ -73,6 +76,7 @@ _PRECISION_MIN = 0.85
 _PRECISION_MIN_WORDS = 10  # a script with fewer words in docling's output is not judged
 _LAT_WORD = re.compile(r"[A-Za-z]{3,}")
 _DOCLING_PLACEHOLDER = re.compile(r"<!--.*?-->", re.S)  # e.g. <!-- formula-not-decoded -->
+_VISUAL = re.compile(r"!\[.*?\]\([^)]*\)", re.S)  # the VLM's description of a figure
 _SCANNED_MAX_CHARS = 50   # avg text-layer chars/page below this => treat doc as scanned
 _IMAGE_MIN_AREA_FRAC = 0.10  # a page image covering >= this fraction routes to VLM
 # Text layers from a broken font encoding are mostly C0 control characters (measured
@@ -283,9 +287,10 @@ class DbankConverter(PDFConverter):
             return False
         return False
 
-    def _transcribe_checked(self, img_b64: str, runs, page_index: int) -> str:
+    def _transcribe_checked(self, img_b64: str, runs, page_index: int, picture: bool = False) -> str:
         """Transcribe a page; if it has numbers the page does not, or numbers in the
-        wrong table cell, try once more. ``runs``: the page's numeric_runs."""
+        wrong table cell, try once more. ``runs``: the page's numeric_runs; ``picture``:
+        the page has a large picture, which may hold numbers the text layer does not."""
         md = self._vlm.transcribe_page(img_b64)
         if not md.strip():
             md = self._vlm.transcribe_page(img_b64)  # a provider block is intermittent
@@ -294,6 +299,10 @@ class DbankConverter(PDFConverter):
         ref = numbers("\n".join(text for text, _x, _y in runs))
 
         def check(text):
+            if picture:
+                # A letterhead image has numbers of its own (an auditor's phone list), so
+                # an extra number counts only when one of the page's numbers is missing.
+                return not_on_page(_VISUAL.sub("", text), ref) if ref - numbers(text) else [], []
             return not_on_page(text, ref), misplaced(text, runs)[1]
 
         bad, cells = check(md)
@@ -375,7 +384,8 @@ class DbankConverter(PDFConverter):
                 pool["workers"] = self._vlm_concurrency or max_concurrency()
                 pool["ex"] = ThreadPoolExecutor(max_workers=pool["workers"])
             slots.append(["vlm", None, runs, page_i, docling_md, tags])
-            futs[pool["ex"].submit(self._transcribe_checked, img_b64, runs, page_i)] = len(slots) - 1
+            futs[pool["ex"].submit(self._transcribe_checked, img_b64, runs, page_i,
+                                     why == "picture")] = len(slots) - 1
 
         with fitz.open(str(pdf_path)) as doc:
             total = doc.page_count
@@ -431,12 +441,13 @@ class DbankConverter(PDFConverter):
         text = page.get_text()
 
         picture = not scanned and self._has_significant_image(page)
-        if scanned or picture or _control_ratio(text) >= _UNREADABLE_CTRL_RATIO:
-            # No check: a scanned page has no text layer, figures in an image page
-            # carry numbers the text layer does not have, and an unreadable text
-            # layer has no trustworthy numbers.
+        unreadable = _control_ratio(text) >= _UNREADABLE_CTRL_RATIO
+        if scanned or picture or unreadable:
+            # No check on a scanned page (no text layer) or an unreadable text layer (no
+            # trustworthy numbers). A picture page is checked outside its figures.
             why = "scanned" if scanned else "picture" if picture else "unreadable text layer"
-            add_vlm(self._render(page), None, i, None, page, why=why)
+            runs = numeric_runs(page) if picture and not unreadable else None
+            add_vlm(self._render(page), runs, i, None, page, why=why)
             return
 
         if self._vlm_only:

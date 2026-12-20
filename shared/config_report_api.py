@@ -75,6 +75,8 @@ async def _fetch_one(url: str) -> dict:
             resp = await client.get(
                 f"{url.rstrip('/')}/config-report", headers=_outbound_headers()
             )
+        if resp.status_code == 404:  # markdown-api has no /config-report
+            return {"url": url, "reachable": True, "no_report": True}
         if resp.status_code >= 400:
             return {"url": url, "reachable": True, "error": f"HTTP {resp.status_code}"}
         return {"url": url, "reachable": True, "report": resp.json()}
@@ -90,7 +92,19 @@ async def fanout(urls: Iterable[str]) -> list[dict]:
     for one), so without the dedupe the panel would show the same module twice
     and pay for it twice.
     """
-    unique = list(dict.fromkeys(u for u in urls if u))
+    unique = list(dict.fromkeys(u.rstrip("/") for u in urls if u))
     if not unique:
         return []
-    return list(await asyncio.gather(*(_fetch_one(u) for u in unique)))
+    results = await asyncio.gather(*(_fetch_one(u) for u in unique))
+    # One pod under two names (short and full service name), or the gateway's own
+    # URL (it reports itself): the same module of the same release again.
+    seen, out = set(), []
+    for r in results:
+        report = r.get("report")
+        if report:
+            key = (report["module"], report["deployment"].get("release"))
+            if report["module"] == "gateway" or key in seen:
+                continue
+            seen.add(key)
+        out.append(r)
+    return out

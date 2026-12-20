@@ -1478,6 +1478,29 @@ async def build_id():
     return PlainTextResponse(os.environ.get("FACTORY_RUNTIME_CANDIDATE") or _BUILD_COMMIT)
 
 
+def _threads_alive() -> bool:
+    """A dead listener or dispatcher means work is accepted and never finished."""
+    return all(t is not None and t.is_alive() for t in (_listener_thread, _dispatcher_thread))
+
+
+@app.get("/health/live")
+async def health_live():
+    """Liveness and startup probes: the process answers HTTP. Checks nothing else,
+    so a busy worker or a slow volume never gets the pod restarted."""
+    return {"status": "alive"}
+
+
+@app.get("/health/ready")
+async def health_ready(response: Response):
+    """Readiness probe: 503 when the listener or dispatcher thread is dead, the same
+    rule as /health. A connected worker is not required: the separate worker
+    Deployment reaches this API through its Service, which drops a not-ready pod."""
+    ready = _threads_alive()
+    if not ready:
+        response.status_code = 503
+    return {"status": "ready" if ready else "not_ready"}
+
+
 @app.get("/health")
 async def health_check(response: Response):
     """Health check endpoint for monitoring with diagnostic information."""
@@ -1491,8 +1514,7 @@ async def health_check(response: Response):
 
     # A dead listener or dispatcher means work is accepted and never finished;
     # 503 makes the liveness probe restart the pod instead of leaving it so.
-    threads_alive = all(t is not None and t.is_alive()
-                        for t in (_listener_thread, _dispatcher_thread))
+    threads_alive = _threads_alive()
     if not threads_alive:
         response.status_code = 503
 

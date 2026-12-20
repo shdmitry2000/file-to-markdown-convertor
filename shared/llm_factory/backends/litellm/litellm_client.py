@@ -26,6 +26,7 @@ from ...core.protocol import GenerationParams, LLMClient, LLMResult
 from ...core import generation
 from ...core.resilience import resilient, resilient_stream, resilient_sync, within_deadline
 from ...core.json_loads import loads_tolerant
+from shared.utils.tls import httpx_verify
 from ._embedding_batch import embed_in_batches
 from . import _adc_timeout
 
@@ -35,6 +36,21 @@ from . import _adc_timeout
 _adc_timeout.install()
 
 logger = logging.getLogger(__name__)
+
+
+def _import_litellm():
+    """litellm with our TLS policy. Imported on the first call, not at startup: it
+    takes ~200 MB, and a service on the proxy lane never needs it."""
+    import litellm
+
+    litellm.ssl_verify = httpx_verify()
+    return litellm
+
+
+async def _load_litellm():
+    """:func:`_import_litellm` off the event loop: the first import takes seconds, and
+    on the loop every other request and the health probes would wait behind it."""
+    return await asyncio.to_thread(_import_litellm)
 
 
 def generation_kwargs(
@@ -198,7 +214,7 @@ class LiteLLMClient(LLMClient):
         """``litellm.acompletion``, retried once without the thinking setting when the
         model rejects it (gemini-2.5-pro refuses a thinking budget of 0). The one copy
         of that fallback for text / json / stream; ``vision_sync`` has the sync twin."""
-        import litellm
+        litellm = await _load_litellm()
 
         try:
             return await litellm.acompletion(model=self._model, **call, **kwargs)
@@ -447,7 +463,7 @@ class LiteLLMClient(LLMClient):
         per-page event-loop churn. Model, region (vertex_location_for) and
         provider auth all come from this client, so callers don't re-derive them.
         """
-        import litellm
+        litellm = _import_litellm()
 
         content: list[dict] = [{"type": "text", "text": prompt}]
         for b64 in images_b64:
@@ -475,7 +491,7 @@ class LiteLLMClient(LLMClient):
         return resp.choices[0].message.content or ""
 
     async def embedding(self, text: str | list[str]) -> list[list[float]]:
-        import litellm
+        litellm = await _load_litellm()
 
         inputs = [text] if isinstance(text, str) else list(text)
 

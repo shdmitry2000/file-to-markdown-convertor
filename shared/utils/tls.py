@@ -95,18 +95,13 @@ def describe() -> str:
 
 
 def install() -> None:
-    """Apply the policy process-wide, once, at service startup.
+    """Resolve the policy and log its one-line summary, once, at service startup.
 
-    Logs the one-line summary and hands the same ``verify`` to litellm, which
-    builds its own httpx clients and accepts an SSLContext. Everything else
-    passes ``httpx_verify()`` per client.
+    Every client passes ``httpx_verify()`` itself. litellm gets it when it is first
+    loaded (``llm_factory/backends/litellm/litellm_client.py``): importing it here
+    would cost every service ~200 MB, also one that never calls it.
     """
     logger.info(describe())
-    try:
-        import litellm
-    except ImportError:  # a service without the litellm lane
-        return
-    litellm.ssl_verify = httpx_verify()
 
 
 def reset() -> None:

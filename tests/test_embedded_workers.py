@@ -1,5 +1,6 @@
 """MARKDOWN_EMBEDDED_WORKERS: in-container workers for charts that publish one port."""
 
+import os
 import sys
 import time
 
@@ -89,3 +90,15 @@ def test_a_worker_that_cannot_start_is_retried_not_fatal():
     w.check_once()
     assert len(calls) == 2
     assert w.snapshot()["running"] == 0
+
+
+def test_workers_run_at_a_lower_priority_than_the_api():
+    # uvicorn must keep the CPU while a worker loads models or converts, or
+    # /health stalls and the liveness probe restarts the pod.
+    w = EmbeddedWorkers(1, command=_sleeper(60), poll_seconds=0.05)
+    w.start()
+    try:
+        pid = w._procs[0].pid
+        assert os.getpriority(os.PRIO_PROCESS, pid) >= embedded_workers.WORKER_NICE
+    finally:
+        w.stop()

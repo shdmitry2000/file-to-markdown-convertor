@@ -203,7 +203,7 @@ _MODULE_SPECS: dict[str, ModuleSpec] = {
         EnvSpec("CORS_ORIGINS"),
     )),
     "agent": ModuleSpec(env=(
-        EnvSpec("RAG_SERVICE_URL", note="unset falls back to http://localhost:8002"),
+        EnvSpec("RAG_SERVICE_URL", note="unset falls back to http://localhost:8000"),
     )),
 }
 

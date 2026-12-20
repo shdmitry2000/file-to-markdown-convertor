@@ -1,0 +1,10 @@
+# Settings for the archon-software-factory pack (github.com/dynamous-community/archon-software-factory).
+# The pack reads this file from the branch a run starts on, so a change here takes effect
+# once it is merged. Keys: .pack/pack.yaml in the pack.
+settings:
+  product_policy: MISSION.md                       # what the converter is for, its invariants and gates
+  test_policy: .archon/factory/policy/tests.md
+  land_policy: .archon/factory/policy/land.md
+  member_issues: "off"                             # split pieces stay inside Archon, not filed as issues
+  # land_gate is left at the pack's default, shadow: every merge is asked of the owner,
+  # and the ask says what the land policy would have done.

@@ -102,6 +102,7 @@ constraint-dependencies = [
     "tiktoken==0.14.0",
     "oracledb==26.0.1",
     "langchain-core==1.7.7",
+    "soupsieve==4.1.6",
     # <<< runtime pins
 ]
 index-url = "https://pypi.org/simple"

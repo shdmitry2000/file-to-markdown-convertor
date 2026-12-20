@@ -145,6 +145,10 @@ async def evaluate(checks: dict[str, Check]) -> tuple[bool, dict[str, bool], dic
             return None if await asyncio.wait_for(check(), timeouts.probe()) else "failed"
         except NotReady as exc:
             return exc.code
+        except (asyncio.TimeoutError, TimeoutError) as exc:
+            if check is database:   # the timeout cancels database(), so it cannot note the outage itself
+                _note_database(False, "timeout")
+            return failure_code(exc)
         except Exception as exc:  # noqa: BLE001 — a failing check is "not ready", never a 500
             return failure_code(exc)
 

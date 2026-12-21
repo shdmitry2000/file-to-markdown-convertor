@@ -107,8 +107,8 @@ def _abandoned_conversion_sweeper():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Manages application lifespan events for startup and shutdown."""
-    # Startup logic. /health reports these threads, so one that dies is a pod
-    # restart instead of a service that accepts work and never finishes it.
+    # Startup logic. /health/ready checks these threads, so one that dies takes the pod
+    # out of the Service instead of leaving one that accepts work and never finishes it.
     global _listener_thread, _dispatcher_thread
     if not storage.keys_available():
         # Not fatal: uploads and file_path conversions still work. But every
@@ -175,7 +175,7 @@ async def _internal_only(request, call_next):
 
     expected = (os.getenv("INTERNAL_SERVICE_TOKEN") or "").strip()
     path = request.url.path
-    public = path in ("/health", "/build-id", "/metrics") or path.startswith(("/health/", "/metrics/"))
+    public = path in ("/build-id", "/metrics") or path.startswith(("/health/", "/metrics/"))
     if expected and not public:
         presented = (request.headers.get("x-internal-auth") or "").strip()
         if not (presented and hmac.compare_digest(presented, expected)):
@@ -366,9 +366,9 @@ def _apply_result(result: dict) -> None:
         conversion_details_db[conversion_id] = {**(prior if isinstance(prior, dict) else {}), **result}
         dispatcher.note_progress(conversion_id)
 
-        # Promote pending -> active so /health reflects real work.
+        # Promote pending -> active so /health/info reflects real work.
         # Without this the counters only ever moved for /debug/convert,
-        # which is why /health reported active:0 while a job was wedged.
+        # which is why the queue showed active:0 while a job was wedged.
         if status == "processing":
             meta = pending_conversions_db.pop(conversion_id, {})
             active_conversions_db[conversion_id] = {
@@ -1488,41 +1488,19 @@ async def _workers_ready() -> bool:
     return _threads_alive()
 
 
-# /health/live + /health/ready, the same in every module (shared/health_probe.py).
-# A connected worker is not required for ready: the separate worker Deployment
-# reaches this API through its Service, which drops a not-ready pod.
-install_health(app, "markdown-api", checks={"dispatch": _workers_ready})
-
-
-@app.get("/health", deprecated=True)
-async def health_check(response: Response):
-    """Health check endpoint for monitoring with diagnostic information."""
-    # Check if paths are accessible
+async def _details() -> dict:
+    """For /health/info (the Health page): workers, queue, paths and models."""
     projects_base = settings.PROJECTS_BASE_PATH or "not set"
-    projects_accessible = os.path.exists(projects_base) if projects_base != "not set" else False
-    converted_accessible = os.path.exists(settings.CONVERTED_FILES_DIR)
-    
-    # Calculate last activity
-    seconds_since_last = int(time.time() - last_completion_timestamp)
-
-    # A dead listener or dispatcher means work is accepted and never finished;
-    # 503 makes the liveness probe restart the pod instead of leaving it so.
-    threads_alive = _threads_alive()
-    if not threads_alive:
-        response.status_code = 503
-
     return {
-        "status": "healthy" if threads_alive else "unhealthy",
-        "threads_alive": threads_alive,
+        "threads_alive": _threads_alive(),
         "dispatch": dispatcher.snapshot(),
         "embedded_workers": _embedded_workers.snapshot() if _embedded_workers else None,
-        "service": "markdown-api",
         "environment": settings.ENVIRONMENT,
         "configuration": {
             "projects_base_path": projects_base,
-            "projects_accessible": projects_accessible,
+            "projects_accessible": os.path.exists(projects_base) if projects_base != "not set" else False,
             "converted_files_dir": settings.CONVERTED_FILES_DIR,
-            "converted_dir_accessible": converted_accessible,
+            "converted_dir_accessible": os.path.exists(settings.CONVERTED_FILES_DIR),
             "storage_keys_available": storage.keys_available(),
             "zeromq_host": settings.ZEROMQ_HOST
         },
@@ -1534,9 +1512,15 @@ async def health_check(response: Response):
         "queue": {
             "pending": len(pending_conversions_db),
             "active": len(active_conversions_db),
-            "last_completion_seconds_ago": seconds_since_last
+            "last_completion_seconds_ago": int(time.time() - last_completion_timestamp)
         }
     }
+
+
+# /health/live, /health/ready and /health/info, the same in every module (shared/health_probe.py).
+# A connected worker is not required for ready: the separate worker Deployment
+# reaches this API through its Service, which drops a not-ready pod.
+install_health(app, "markdown-api", checks={"dispatch": _workers_ready}, info=_details)
 
 
 if __name__ == "__main__":

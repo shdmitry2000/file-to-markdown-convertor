@@ -33,7 +33,7 @@ _BACKOFF_START = 5.0
 _BACKOFF_MAX = 60.0
 _STOP_GRACE_SECONDS = 10.0
 # Workers share the pod's CPU limit with uvicorn. At a lower priority their model
-# loading and conversions cannot starve /health, so the liveness probe does not
+# loading and conversions cannot starve /health/live, so the liveness probe does not
 # restart a busy pod. Processes a worker starts inherit it.
 WORKER_NICE = 10
 

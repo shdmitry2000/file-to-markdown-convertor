@@ -57,7 +57,7 @@ def test_convert_refuses_a_path_outside_the_projects_root(client, tmp_path):
 
 def test_token_set_refuses_calls_without_it(client, monkeypatch):
     monkeypatch.setenv("INTERNAL_SERVICE_TOKEN", "s3cret")
-    assert client.get("/health").status_code == 200
+    assert client.get("/health/live").status_code == 200
     for method, path in (("get", "/converted/x.md"), ("get", "/debug/queue"),
                          ("get", "/llm"), ("get", "/docs"), ("get", "/openapi.json")):
         assert getattr(client, method)(path).status_code == 403, path

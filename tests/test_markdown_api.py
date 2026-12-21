@@ -36,14 +36,14 @@ def client():
         yield c
 
 
-def test_health_endpoint(client):
-    """Test /health endpoint returns healthy status."""
-    response = client.get("/health")
-    
+def test_health_info_has_the_details(client):
+    """/health/info: what the Health page shows (workers, queue, storage keys)."""
+    response = client.get("/health/info")
+
     assert response.status_code == 200
     data = response.json()
-    assert data["status"] == "healthy"
-    assert data["service"] == "markdown-api"
+    assert data["service"] == "markdown-api" and data["threads_alive"] is True
+    assert {"dispatch", "queue", "configuration", "models"} <= set(data)
 
 
 def test_build_id_reports_candidate_exactly_when_set(client, monkeypatch):
@@ -344,16 +344,13 @@ def test_health_ready_follows_the_worker_threads(client, monkeypatch):
     assert client.get("/health/live").status_code == 200
 
 
-def test_old_health_is_unchanged_but_marked_deprecated(client):
-    """Preprod probes still point at /health: same answer, plus the Deprecation header."""
-    old = client.get("/health")
-    assert old.status_code == 200
-    assert old.headers["deprecation"] == "true"
-    assert "deprecation" not in client.get("/health/ready").headers
+def test_old_health_paths_are_gone(client):
+    """Removed in 1.7.7: probes use /health/live and /health/ready."""
+    assert client.get("/health").status_code == 404
 
 
 def test_probe_paths_need_no_internal_token(client, monkeypatch):
     monkeypatch.setenv("INTERNAL_SERVICE_TOKEN", "secret")
-    for path in ("/health", "/health/live", "/health/ready"):
+    for path in ("/health/live", "/health/ready", "/health/info"):
         assert client.get(path).status_code == 200, path
     assert client.get("/convert/x").status_code == 403

@@ -55,7 +55,7 @@ def reset() -> None:
 
 
 def keys_available() -> bool:
-    """Whether this build can resolve storage keys — checked at startup and in /health,
+    """Whether this build can resolve storage keys — checked at startup and in /health/info,
     so a build without shared/file_storage is visible before the first /convert 503s."""
     try:
         from shared.file_storage import keys  # noqa: F401

@@ -3,6 +3,8 @@
     GET|HEAD /health/live   liveness + startup probes: the process answers. Touches nothing.
     GET|HEAD /health/ready  readiness probe: the module's own checks, run in parallel, each
                             bounded by PROBE_TIMEOUT_SECONDS; 503 when one fails.
+    GET      /health/info   for the Health page, never a probe: identity, uptime and the
+                            module's own details (markdown: workers and queue; evaluator: KEK).
 
 Both answer ``start``: how this container started — first_start, upgraded, redeployed,
 restarted (an orderly stop, e.g. a liveness kill answered by SIGTERM) or crashed (no
@@ -10,8 +12,7 @@ orderly stop: OOM kill, a crash, a failed startup). It comes from a per-pod reco
 project volume, because a pod cannot ask the cluster why it restarted (OCP grants no such
 permission) and an OOM kill leaves no log line of its own. Each start writes one ``module.<kind>`` log event.
 
-The old paths (/health, /health/detailed) are deprecated: they answer as before, plus a
-``Deprecation`` header that points at /health/ready.
+The old /health and /health/detailed were removed in 1.7.7: probe /health/live and /health/ready.
 
     install_health(app, "wiki-index", version=VERSION, checks={"project_data": project_data})
 
@@ -41,7 +42,6 @@ from shared import timeouts
 logger = logging.getLogger(__name__)
 
 Check = Callable[[], Awaitable[bool]]
-DEPRECATED = ("/health", "/health/detailed")
 BEAT_SECONDS = 30
 KEEP_SECONDS = 7 * 86400
 #: How a container started; each logs ``module.<kind>`` (unknown: no volume, no event).
@@ -50,9 +50,11 @@ _STARTED = time.monotonic()
 
 
 def install_health(app, service: str, *, version: Optional[str] = None,
-                   checks: Optional[dict[str, Check]] = None, extra: Optional[dict] = None) -> dict:
-    """Add /health/live, /health/ready and the deprecation headers to ``app``.
-    ``extra`` joins both bodies (templates: system_id, as their old /health/live had).
+                   checks: Optional[dict[str, Check]] = None, extra: Optional[dict] = None,
+                   info: Optional[Callable[[], Awaitable[dict]]] = None) -> dict:
+    """Add /health/live, /health/ready and /health/info to ``app``.
+    ``extra`` joins every body (templates: system_id); ``info`` adds the module's details
+    to /health/info only.
     The start record is made when the app's lifespan starts (see _with_start_record)."""
     version = version or getattr(app, "version", None)
     checks = checks or {}
@@ -71,7 +73,11 @@ def install_health(app, service: str, *, version: Optional[str] = None,
         return JSONResponse({"status": "ready" if ok else "not_ready", **ident, "checks": results,
                              "codes": codes}, status_code=200 if ok else 503)
 
-    app.add_middleware(_DeprecationHeaders)
+    @app.get("/health/info", tags=["health"])
+    async def health_info():
+        return {"status": "alive", **ident, "port": int(os.getenv("PORT", "8000")), "uptime_seconds": uptime_seconds(),
+                **(await info() if info else {})}
+
     app.state.health = ident
     return ident
 
@@ -175,7 +181,13 @@ async def wait_ready(checks: dict[str, Check], max_wait_seconds: float = 60) -> 
 #: Failure categories. Coarse ON PURPOSE: each points at a different person — the chart,
 #: the network, the DBA, the schema — and none names a host or a credential.
 def failure_code(exc: BaseException) -> str:
-    """Classify a failure by exception type or the driver's error CODE, never by prose."""
+    """Classify a failure by exception type or the driver's error CODE, never by prose.
+    A wrapper that says nothing (preflight's PreflightFailure) yields to the error it wraps."""
+    code = _code(exc)
+    return failure_code(exc.__cause__) if code == "error" and exc.__cause__ is not None else code
+
+
+def _code(exc: BaseException) -> str:
     text = str(exc)
     if type(exc).__name__ == "DsnUnresolvable" or "DPY-4027" in text or "DPY-4018" in text:
         return "dsn_unresolved"
@@ -196,25 +208,6 @@ def failure_code(exc: BaseException) -> str:
     if any(c in text for c in ("ORA-12541", "ORA-12170", "DPY-6005")) or isinstance(exc, OSError):
         return "unreachable"
     return "error"
-
-
-class _DeprecationHeaders:
-    """Pure ASGI (no BaseHTTPMiddleware): adds two headers to the deprecated paths only."""
-
-    def __init__(self, app):
-        self.app = app
-
-    async def __call__(self, scope, receive, send):
-        if scope["type"] != "http" or scope["path"] not in DEPRECATED:
-            return await self.app(scope, receive, send)
-
-        async def send_marked(message):
-            if message["type"] == "http.response.start":
-                message["headers"] = [*message.get("headers", []), (b"deprecation", b"true"),
-                                      (b"link", b'</health/ready>; rel="successor-version"')]
-            await send(message)
-
-        await self.app(scope, receive, send_marked)
 
 
 # ---- common checks ---------------------------------------------------------------

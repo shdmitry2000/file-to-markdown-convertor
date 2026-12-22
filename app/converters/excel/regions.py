@@ -100,10 +100,25 @@ def find_regions(sheet: Sheet) -> list[Region]:
     regions: list[Region] = []
     for top, bottom in _bands({row for row, _ in filled}):
         band = {(r, c) for r, c in filled if top <= r <= bottom}
+        cols: list[tuple[int, int]] = []
         for left, right in _bands({col for _, col in band}):
-            rect = Rect(top=top, left=left, bottom=bottom, right=right)
-            regions.append(_classify(sheet, rect))
+            if cols and _spacer_between(sheet, band, top, bottom, cols[-1], (left, right)):
+                cols[-1] = (cols[-1][0], right)
+            else:
+                cols.append((left, right))
+        for left, right in cols:
+            regions.append(_classify(sheet, Rect(top=top, left=left, bottom=bottom, right=right)))
     return regions
+
+
+def _spacer_between(sheet: Sheet, band: set, top: int, bottom: int,
+                    a: tuple[int, int], b: tuple[int, int]) -> bool:
+    """Blank columns inside one table, not a gap between two: the blocks fill exactly
+    the same rows and neither has a title of its own (a spacer column between "VLAN"
+    and "Site"). Side-by-side tables are titled, or differ in their rows."""
+    rows = [{r for r, c in band if lo <= c <= hi} for lo, hi in (a, b)]
+    return rows[0] == rows[1] and not any(
+        _title_at(sheet, Rect(top=top, left=lo, bottom=bottom, right=hi)) for lo, hi in (a, b))
 
 
 def _classify(sheet: Sheet, rect: Rect) -> Region:

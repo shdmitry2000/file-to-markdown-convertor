@@ -54,7 +54,10 @@ def _render_region(sheet: Sheet, region: Region) -> list[str]:
         lines.append(f"**{_escape(region.title)}**")
         lines.append("")
 
-    columns = list(range(region.rect.left, region.rect.right + 1))
+    # A column blank from top to bottom (a spacer inside the table) is left out, as blank rows are.
+    columns = [col for col in range(region.rect.left, region.rect.right + 1)
+               if any((cell := sheet.effective_cell(row, col)) is not None and not cell.is_blank
+                      for row in range(region.rect.top, region.rect.bottom + 1))]
     headings = [_column_heading(sheet, region, col) for col in columns]
     lines.append("| " + " | ".join(headings) + " |")
     lines.append("|" + "|".join(["---"] * len(columns)) + "|")

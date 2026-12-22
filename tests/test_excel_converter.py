@@ -343,3 +343,27 @@ def test_markitdown_baseline_keeps_the_numbers_but_loses_the_formulas():
     assert "2736000" in baseline.replace(",", "")        # values survive
     assert "SUM" not in baseline                         # relationships do not
     assert "SUM(C3:C7)" in ExcelConverter().convert(HEB)
+
+
+def test_blank_spacer_columns_inside_a_table_do_not_split_it(tmp_path):
+    """An IPAM export had an empty column between "VLAN" and "Site": the sheet came out as
+    two tables whose rows matched only by position, so no subnet had its application."""
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    ws = wb.active
+    ws.append(["IPAM export"])
+    ws.append([])
+    ws.append(["Subnet", "VLAN", None, None, "Site", "Application"])
+    ws.append(["10.40.31.0/24", 431, None, None, "DC-1", "MSH"])
+    ws.append(["10.40.40.0/24", 440, None, None, "DC-1", "גשר"])
+    path = tmp_path / "ipam.xlsx"
+    wb.save(path)
+
+    regions = find_regions(read_workbook(path).sheets[0])
+    assert len(regions) == 2                      # the title, and ONE table
+    table = regions[1].rect
+    assert (table.left, table.right) == (1, 6)
+    md = ExcelConverter().convert(path)
+    assert "| Subnet | VLAN | Site | Application |" in md          # the blank columns are left out
+    assert "| 10.40.31.0/24 | 431 | DC-1 | MSH |" in md

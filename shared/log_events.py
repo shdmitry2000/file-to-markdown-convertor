@@ -104,6 +104,12 @@ CATALOGUE: dict[str, tuple[str, int]] = {
     "template.registered": ("config", W),
     "template.unregistered": ("config", W),
     "platform.settings_changed": ("config", W),
+    "agent_skill.published": ("config", W),
+    "agent_skill.submitted": ("config", W),
+    "agent_skill.approved": ("config", W),
+    "agent_skill.rejected": ("config", W),
+    "agent_skill.restored": ("config", W),
+    "agent_skill.deleted": ("config", W),
     # E. import / export
     "config.exported": ("transfer", W),
     "config.imported": ("transfer", W),

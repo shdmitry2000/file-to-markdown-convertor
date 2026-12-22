@@ -100,6 +100,8 @@ _NO_DATABASE = frozenset({"markdown-api"})
 _BASE = (
     EnvSpec("INTERNAL_SERVICE_TOKEN", secret=True,
             note="unset disables service-to-service verification"),
+    EnvSpec("SKILL_EXPORT_KEY", secret=True,
+            note="signs Space Lab skill zips; same value in two environments trusts their exports; unset = every import is reviewed"),
     EnvSpec("TRACING_BACKEND",
             note="none | otel | dynatrace; unset = otel if OTEL_EXPORTER_OTLP_ENDPOINT set"),
     EnvSpec("OTEL_EXPORTER_OTLP_ENDPOINT",

@@ -113,6 +113,8 @@ CATALOGUE: dict[str, tuple[str, int]] = {
     # E. import / export
     "config.exported": ("transfer", W),
     "config.imported": ("transfer", W),
+    "agent_skill.exported": ("transfer", W),
+    "agent_skill.imported": ("transfer", W),
     "config.imported_as_new_system": ("transfer", W),
     "config.import_rejected": ("transfer", W),
     "questions.exported": ("transfer", W),

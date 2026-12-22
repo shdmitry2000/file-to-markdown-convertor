@@ -11,20 +11,26 @@ import os
 from collections.abc import Mapping
 from typing import Any
 
-from ...core import config
+from ...core import config, generation
 
 
 def _vertex_location_for_model(model: str, location: str | None = None) -> str:
     """Return the Vertex region a model must use.
     
-    gemini-3.x is currently served only on the `global` endpoint (not the
+    gemini-3.x and 4.x are served only on the `global` endpoint (not the
     regional ones like us-central1). Everything else uses the env default.
     
     Same logic as LiteLLMClient.vertex_location_for().
     """
-    if model.startswith("gemini-3"):
+    if generation.vertex_global_only(model):
         return "global"
     return location or os.environ.get("VERTEX_LOCATION") or os.environ.get("VERTEXAI_LOCATION") or "us-central1"
+
+
+def _thinking_off(model: str) -> dict:
+    """core/generation.py thinking_off_config in pydantic-ai's snake_case keys."""
+    off = generation.thinking_off_config(model)
+    return {"thinking_level": off["thinkingLevel"]} if "thinkingLevel" in off else {"thinking_budget": 0}
 
 
 def build_pydantic_ai_model(provider: str | None = None, creds: Mapping[str, Any] | None = None) -> Any:
@@ -85,7 +91,7 @@ def build_pydantic_ai_model(provider: str | None = None, creds: Mapping[str, Any
             from pydantic_ai.models.google import GoogleModelSettings
 
             return GoogleModel(model, provider=provider_instance, settings=GoogleModelSettings(
-                google_thinking_config={"thinking_budget": 0}))
+                google_thinking_config=_thinking_off(model)))
         except ImportError as e:
             raise RuntimeError(
                 f"pydantic-ai Google integration not available: {e}. "

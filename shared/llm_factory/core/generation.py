@@ -135,6 +135,19 @@ def thinking_on(params: Any = None, default: bool = False) -> bool:
     return default if value is None else value is True
 
 
+def thinking_off_config(model: str) -> dict:
+    """Google's ``thinkingConfig`` for "thinking off", on every lane: budget 0, except on
+    Gemini 4, which answers 400 to a budget and takes a level. LOW, the lowest level every
+    4.x model accepts (measured 2026-12-22: gemini-4-argon answers 400 to MINIMAL)."""
+    return {"thinkingLevel": "LOW"} if gemini_major_version(model) == 4 else {"thinkingBudget": 0}
+
+
+def vertex_global_only(model: str) -> bool:
+    """Gemini 3.x and 4.x are served only on Vertex's ``global`` endpoint, not regional
+    ones like us-central1 (gemini-4-* answers 404 there)."""
+    return (gemini_major_version(model) or 0) >= 3
+
+
 def proxy_thinking_config(model: str) -> dict:
     """``thinkingConfig`` for "thinking off" on the proxy (Gemini API shape): budget 0,
     what production has always sent (THINKING_BUDGET=0 until 1.4.8.5).
@@ -143,4 +156,4 @@ def proxy_thinking_config(model: str) -> dict:
     gemini-3.8-flash answers 400 to it through the connector. Never level and budget
     together: the connector answers 400 to that as well.
     """
-    return {"thinkingBudget": 0}
+    return thinking_off_config(model)

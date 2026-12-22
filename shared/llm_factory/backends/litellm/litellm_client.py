@@ -80,7 +80,7 @@ def generation_kwargs(
     # Gemini only: other providers (openai gpt-4o / gpt-4.1-mini, ...) reject
     # reasoning_effort outright, and their thinking is not on by default anyway.
     if not generation.thinking_on(params, thinking) and generation.gemini_major_version(model):
-        kwargs.update(thinking_off_kwargs())
+        kwargs.update(thinking_off_kwargs(model))
     return kwargs
 
 
@@ -95,7 +95,7 @@ def _with_defaults(model: str, extra: dict[str, Any], thinking: bool = False) ->
     return {**defaults, **extra}
 
 
-def thinking_off_kwargs() -> dict[str, Any]:
+def thinking_off_kwargs(model: str = "") -> dict[str, Any]:
     """Canonical litellm params that turn Gemini extended thinking off.
 
     Google's own ``thinkingConfig: {thinkingBudget: 0}``, handed to litellm as is
@@ -136,7 +136,7 @@ def thinking_off_kwargs() -> dict[str, Any]:
     leaves the budget unset, and reasoning_effort="minimal" keeps includeThoughts
     on for 3.x (and is a small NON-zero budget on 2.5).
     """
-    return {"thinkingConfig": {"thinkingBudget": 0}}
+    return {"thinkingConfig": generation.thinking_off_config(model)}
 
 
 # Every key that sets thinking. litellm rejects a request that carries both a
@@ -207,7 +207,7 @@ class LiteLLMClient(LLMClient):
         if generation is not None and generation.thinking is not None:
             return kwargs
         if self.disable_thinking and not any(k in kwargs for k in THINKING_KEYS):
-            return {**kwargs, **thinking_off_kwargs()}
+            return {**kwargs, **thinking_off_kwargs(self._model)}
         return kwargs
 
     async def _acompletion(self, kwargs: dict, **call):
@@ -573,13 +573,13 @@ def _cost_from_response(resp: Any) -> float:
 def vertex_location_for(model: str) -> str | None:
     """Return the Vertex region a model must use, or None for the env default.
 
-    gemini-3.x is currently served only on the `global` endpoint (not the
+    gemini-3.x and 4.x are served only on the `global` endpoint (not the
     regional ones like us-central1), so direct vertex_ai calls for those models
     must pin `vertex_location="global"`. Everything else (2.5-*, embeddings)
     uses the platform's default region via the env.
     """
     prefix, _, name = model.partition("/")
-    if prefix == "vertex_ai" and name.startswith("gemini-3"):
+    if prefix == "vertex_ai" and generation.vertex_global_only(name):
         return "global"
     return None
 

@@ -64,7 +64,7 @@ class GeminiClient:
             http_options=types.HttpOptions(timeout=int(_generation.request_timeout_for(generation) * 1000)),
             # Off unless asked, as on every lane: budget 0, the payload the proxy sends.
             thinking_config=(None if _generation.thinking_on(generation)
-                             else types.ThinkingConfig(thinking_budget=0)),
+                             else types.ThinkingConfig.model_validate(_generation.thinking_off_config(self.model))),
         )
         response = await (await self._sdk()).aio.models.generate_content(
             model=self.model,

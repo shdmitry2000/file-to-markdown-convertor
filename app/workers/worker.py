@@ -15,6 +15,8 @@ import argparse
 import uuid
 import hashlib
 
+from opentelemetry import context as otel_context, propagate
+
 # Import configuration
 from app.cancellation import ConversionCancelled, is_cancelled
 from app.config import configure_litellm_logging, get_converted_files_dir, get_settings
@@ -1802,6 +1804,9 @@ def _serve(context, task_receiver_socket, result_sender_socket, result_address,
             heartbeat[0].stop()
         task = _next_task(task_receiver_socket, worker_id, finished)
         finished = task.get("chunk_id") or task.get("conversion_id") or task.get("layout_id")
+        # Continue the caller's trace. An explicit empty base, or a task without one
+        # would join the previous task's.
+        otel_context.attach(propagate.extract(task.get("trace") or {}, context=otel_context.Context()))
         heartbeat[0] = _Heartbeat(context, result_address, worker_id, finished)
         heartbeat[0].start()
         try:

@@ -1,5 +1,6 @@
 from fastapi import FastAPI, Form, HTTPException, UploadFile, File
 from fastapi.responses import Response
+from opentelemetry import propagate
 from pydantic import BaseModel, Field
 import zmq
 import uuid
@@ -200,6 +201,16 @@ except ImportError:
 else:
     register_config_report(app, "markdown-api")
 
+# Requests are traced like every service's (TRACING_BACKEND). Probes and status polls
+# are left out: callers poll every couple of seconds, and the "log" backend writes a
+# line per traced request. Read by the instrumentation when it is imported.
+os.environ.setdefault("OTEL_PYTHON_FASTAPI_EXCLUDED_URLS",
+                      "/health/,/convert/[^/]+$,/layout/[^/]+$,/chunk-status/")
+from shared.utils.telemetry import init_telemetry, instrument_app, register_telemetry_health
+init_telemetry("markdown-api")
+instrument_app(app)
+register_telemetry_health(app)
+
 # In-memory database to store conversion status
 conversion_status_db: Dict[str, str] = {}
 conversion_details_db: Dict[str, Dict] = {}  # Stores detailed info about conversions
@@ -292,6 +303,11 @@ def enqueue_task(task: dict, front: bool = False) -> None:
     """
     if not dispatcher.has_live_worker():
         raise WorkerUnavailable()
+    # The caller's trace travels with the task, so the worker's spans join it.
+    trace: Dict[str, str] = {}
+    propagate.inject(trace)
+    if trace:
+        task = {**task, "trace": trace}
     dispatcher.submit(task, front=front)
 
 

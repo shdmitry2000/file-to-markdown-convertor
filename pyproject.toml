@@ -41,6 +41,9 @@ dependencies = [
     "opentelemetry-api>=1.45.2",
     "opentelemetry-sdk>=1.45.2",
     "opentelemetry-exporter-otlp-proto-grpc>=1.45.2",
+    # The API's request spans, and trace context on its outbound httpx calls.
+    "opentelemetry-instrumentation-fastapi>=0.41b0",
+    "opentelemetry-instrumentation-httpx>=0.41b0",
 ]
 
 [tool.uv]

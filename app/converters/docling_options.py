@@ -112,9 +112,15 @@ def pdf_converter(*, do_ocr: bool, do_table_structure: bool, office: bool = Fals
     ``office``: also read Word / PowerPoint / other docling formats, with picture
     descriptions through our VLM (picture_description.py)."""
     from docling.datamodel.base_models import InputFormat
-    from docling.document_converter import DocumentConverter, PdfFormatOption
-    formats = {InputFormat.PDF: PdfFormatOption(pipeline_options=pdf_pipeline_options(
-        do_ocr=do_ocr, do_table_structure=do_table_structure))}
+    from docling.datamodel.backend_options import HTMLBackendOptions
+    from docling.document_converter import DocumentConverter, HTMLFormatOption, PdfFormatOption
+    formats = {
+        InputFormat.PDF: PdfFormatOption(pipeline_options=pdf_pipeline_options(
+            do_ocr=do_ocr, do_table_structure=do_table_structure)),
+        # docling's default leaves out everything above an HTML page's first heading:
+        # an opening paragraph or table was lost without a word.
+        InputFormat.HTML: HTMLFormatOption(backend_options=HTMLBackendOptions(infer_furniture=False)),
+    }
     if office:
         from .picture_description import office_format_options
         formats.update(office_format_options())

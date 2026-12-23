@@ -8,6 +8,8 @@ event names cannot: renaming one is a breaking change for the security team.
 Settings (env):
     LOG_EVENT_SCHEMA   native (default) | cim — cim adds the Splunk Common Information
                        Model names (user, src, action, status, object, ...) to each line.
+    LOG_LEVEL          above INFO drops the INFO events (reads, run summaries). A management
+                       event (WARNING and up) is always written, whatever the level.
     LOG_READ_EVENTS    true (default) | false — the read events (search, answer, file
                        download/inspect, question list) on or off.
     AUDIT_LOG_BODY_CUT true (default) | false, AUDIT_LOG_BODY_BYTES 1024 — long string
@@ -49,8 +51,13 @@ CATALOGUE: dict[str, tuple[str, int]] = {
     "auth.logout": ("auth", W),
     "auth.session_revoked": ("auth", W),
     "auth.password_changed": ("auth", W),
+    "auth.password_change_failed": ("auth", W),
+    "auth.session_expired": ("auth", W),
+    "auth.key_rejected": ("auth", W),
     "auth.sso_login_succeeded": ("auth", W),
     "auth.sso_login_failed": ("auth", W),
+    "auth.oidc_signin_failed": ("auth", W),      # written by the frontend
+    "auth.oidc_keys_reloaded": ("auth", W),      # written by the frontend
     # B. users, roles, tokens, SSO mapping
     "user.created": ("user", W),
     "user.admin_created": ("user", W),
@@ -169,6 +176,7 @@ CATALOGUE: dict[str, tuple[str, int]] = {
     "llm.daily_limit_reached": ("ops", E),
     "llm.timed_out": ("ops", E),
     "llm.auth_failed": ("ops", E),
+    "quota.requests_exceeded": ("ops", W),       # written by the frontend
     "quota.requests_daily_warning": ("ops", W),
     "quota.requests_daily_exceeded": ("ops", W),
     "quota.space_files_warning": ("ops", W),
@@ -330,9 +338,12 @@ def _cim_action(event: str, outcome: str) -> str:
 
 
 def _cim_fields(event: str, category: str, outcome: str, line: dict) -> dict:
+    # The last X-Forwarded-For hop is the one our router appended (client_ip_from in
+    # shared/db/interfaces/types.py); client_ip is only the frontend pod for a browser.
+    hops = [h.strip() for h in str(line.get("forwarded_for") or "").split(",") if h.strip()]
     return {
         "user": line.get("actor"),
-        "src": line.get("client_ip"),
+        "src": hops[-1] if hops else line.get("client_ip"),
         "action": _cim_action(event, outcome),
         "status": "success" if outcome == "success" else "failure",
         "object": line.get("target_id"),
@@ -360,6 +371,9 @@ def log_event(event: str, *, outcome: str = "success", actor: Optional[str] = No
             return
         if level is None:
             level = default_level if outcome == "success" else max(default_level, W)
+        # makeRecord + handle below skip the logger's own level check.
+        if level < W and not logger.isEnabledFor(level):
+            return
         line: dict[str, Any] = {"event": event, "category": category, "outcome": outcome}
         if actor is None:
             actor = _actor.get()
@@ -375,8 +389,12 @@ def log_event(event: str, *, outcome: str = "success", actor: Optional[str] = No
         line.update(_cut_all(mask_secrets(fields)))
         line["service"] = os.getenv("SERVICE_NAME") or None
         if (_env("LOG_EVENT_SCHEMA") or "native").strip().lower() == "cim":
-            line.update({k: v for k, v in _cim_fields(event, category, outcome, line).items()
-                         if v is not None})
+            for key, val in _cim_fields(event, category, outcome, line).items():
+                if val is None:
+                    continue
+                if key in fields:  # the event's own `status` (403) or `action` (export)
+                    line[f"event_{key}"] = line[key]
+                line[key] = val
         if line["service"] is None:
             del line["service"]  # the formatter's own `service` stays
         # The fields also go into the message: LOG_FORMAT=text drops structured fields.

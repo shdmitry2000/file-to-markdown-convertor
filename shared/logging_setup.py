@@ -106,6 +106,13 @@ class _FormattingQueueHandler(logging.handlers.QueueHandler):
                                      "levelname": record.levelname, "name": record.name})
         return out
 
+    def emit(self, record: logging.LogRecord) -> None:
+        super().emit(record)
+        # uvicorn's last line on SIGTERM. Right after it uvicorn re-raises the signal, which
+        # ends the process without atexit: whatever is still queued would be lost.
+        if record.name == "uvicorn.error" and str(record.msg).startswith("Finished server process"):
+            flush_logging()
+
 
 def _ours(handler: logging.Handler) -> bool:
     # Our previous handler, or a plain basicConfig StreamHandler. Subclasses (pytest's
@@ -145,6 +152,8 @@ def configure_logging(service_name: str, *, level: Optional[str] = None,
         lg = logging.getLogger(name)
         lg.handlers.clear()
         lg.propagate = True
+    # Whatever LOG_LEVEL is: "Finished server process" (INFO) is what triggers the last flush.
+    logging.getLogger("uvicorn.error").setLevel(logging.INFO)
     # The gateway's audit line is the request record; per-request access lines
     # (health probes included) are noise.
     logging.getLogger("uvicorn.access").setLevel(logging.WARNING)

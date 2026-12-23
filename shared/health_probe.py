@@ -369,7 +369,7 @@ def _log_start(service, version, start) -> None:
     from shared.log_events import log_event
 
     bad = start["kind"] in ("restarted", "crashed")
-    log_event(f"module.{start['kind']}", outcome="failure" if bad else "success",
+    log_event(f"module.{start['kind']}", outcome="failed" if bad else "success",
               level=logging.WARNING if bad else logging.INFO, target_type="module",
               target_id=service, version=version, pod=start["pod"], previous=start.get("previous"))
 

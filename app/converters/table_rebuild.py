@@ -19,7 +19,10 @@ import pymupdf
 
 from .number_check import numeric_runs
 
-_DIGITS = re.compile(r"[\d,.()]*\d[\d,.()]*")
+# Inside a number: a date (12/95), a time (18:30), a phone or reference number (03-6374354).
+_JOINERS = "/:-"
+_DIGITS = re.compile(r"[\d,.()]*\d(?:[\d,.()]|[/:-](?=[\d,.()]*\d))*")
+_GLUED = re.compile(r"(?<=[א-ת])(?=\d)|(?<=\d)(?=[א-ת])")
 
 
 def _unmirror(run: str) -> str:
@@ -42,11 +45,15 @@ def _overlap(rect, run) -> float:
 
 def cell_text(page, rect, runs) -> str:
     """The cell's text from the PDF: words in the text layer's order, the numbers
-    replaced by the glyph-rebuilt runs that lie mostly inside the cell, in their place."""
+    replaced by the glyph-rebuilt runs that lie mostly inside the cell, in their place.
+    When the text layer already has exactly those numbers, its text is kept: each number
+    stays where it stands in the sentence."""
     text = " ".join(page.get_text("text", clip=rect).split())
     inside = [_unmirror(r[0]) for r in runs if _overlap(rect, r) > 0.5]
     if not inside:
         return text
+    if sorted(_DIGITS.findall(text)) == sorted(inside):
+        return _GLUED.sub(" ", text).strip(" ,")
     words = _DIGITS.sub("\0", text)
     if "\0" not in words:
         return " ".join([text, *inside]).strip()
@@ -66,7 +73,7 @@ def rebuild(doc, pdf) -> None:
         page = pdf[page_no - 1]
         height = doc.pages[page_no].size.height
         if page_no not in runs:
-            runs[page_no] = numeric_runs(page)
+            runs[page_no] = numeric_runs(page, _JOINERS)
         for cell in table.data.table_cells:
             if cell.bbox is None:
                 continue

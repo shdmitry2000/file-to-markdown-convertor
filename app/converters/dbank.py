@@ -177,6 +177,7 @@ class DbankConverter(PDFConverter):
         vlm=None,
         on_progress=None,
         table_structure: Optional[bool] = None,
+        docling=None,
     ) -> None:
         # tables_first: a page with a table is first tried WITHOUT the VLM — TableFormer's
         # structure, each cell re-read from the PDF (table_rebuild.py) — and kept only if
@@ -208,7 +209,7 @@ class DbankConverter(PDFConverter):
         self._scanned_max_chars = scanned_max_chars
         # None = LLM_MAX_CONCURRENCY: every page call takes one of its slots anyway.
         self._vlm_concurrency = vlm_concurrency
-        self._docling = None
+        self._docling = docling  # a loaded docling converter to reuse; None: built on first use
         # docling converts DOCLING_BATCH_PAGES pages per call (page_range) and the
         # pages are served from that batch: per-call setup was ~0.2-0.3 s per page on one
         # CPU (60 pages: 57 s one by one, 47 s in 20s, 40 s at once), while a batch keeps

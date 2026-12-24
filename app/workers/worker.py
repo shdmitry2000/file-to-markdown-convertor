@@ -268,6 +268,36 @@ def _vlm_fallback_wanted(file_path: str, markdown: str) -> bool:
     return False
 
 
+def _docling_lost_characters(file_path: str, markdown: str) -> bool:
+    """Whether docling wrote U+FFFD where the PDF's own text layer has the character
+    (the digits and punctuation of some Hebrew fonts, see dbank._LOST_CHARS_MAX)."""
+    from app.converters.dbank import _LOST_CHARS_MAX
+
+    lost = markdown.count("\ufffd")
+    if lost <= _LOST_CHARS_MAX or Path(file_path).suffix.lower() != ".pdf":
+        return False
+    import pymupdf
+    with pymupdf.open(file_path) as doc:
+        return lost - sum(page.get_text().count("\ufffd") for page in doc) > _LOST_CHARS_MAX
+
+
+def _reread_lost_characters(file_path: str, markdown: str, docling, on_progress=None) -> tuple[str, str]:
+    """``(markdown, converter_used)``: a PDF whose characters docling lost is converted
+    again with dbank, which sends such pages to the VLM and checks their numbers.
+    ``docling``: the loaded converter, reused (a second set of models is ~0.9 GB)."""
+    if not _docling_lost_characters(file_path, markdown):
+        return markdown, "docling"
+    from app.converters.dbank import DbankConverter
+
+    logger.warning("docling lost characters in %s (U+FFFD where the PDF has text) — "
+                   "converting again with dbank", file_path)
+    try:
+        return DbankConverter(docling=docling, on_progress=on_progress).convert(Path(file_path)), "docling+dbank"
+    except Exception as e:  # noqa: BLE001 — e.g. no VLM in this deployment: the file still loads
+        logger.error("dbank could not re-read %s, its lost characters stay: %s", file_path, e)
+        return markdown, "docling"
+
+
 def _convert_in_subprocess(file_path: str, converter_type: str, do_ocr: bool, result_queue,
                            do_table_structure: bool = True, llm_connector: dict | None = None) -> None:
     """Subprocess target: run a single conversion and put the result on `result_queue`.
@@ -321,6 +351,8 @@ def _convert_job(file_path: str, converter_type: str, do_ocr: bool, result_queue
                 markdown = vlm_markdown
                 converter_used = "docling+vlm"
                 logger.info("VLM fallback recovered %s (letters=%d)", file_path, _letter_count(markdown))
+            else:
+                markdown, converter_used = _reread_lost_characters(file_path, markdown, converter)
         else:
             import app.converters  # noqa: F401 — registers every converter
             from app.registry import registry
@@ -730,17 +762,17 @@ def _warm_docling_loop(in_q, out_q, do_ocr: bool, do_table_structure: bool,
                 from app.converters import docling_run
                 markdown, num_pages, doc_name, doc_origin = docling_run.convert(converter, file_path)
                 converter_used = "docling"
+                def page_done(done, total):
+                    # The stall watch reads stage_events; without a beat per
+                    # page a long fallback (~10 s a page) was cut as stalled
+                    # at 600 s after docling's work was already paid for.
+                    if stage_events is not None:
+                        with stage_events.get_lock():
+                            stage_events.value += 1
+
                 # Same broken-text-layer → VLM fallback as the cold path.
                 if _vlm_fallback_wanted(file_path, markdown):
                     from app.converters.vlm import VLMConverter
-
-                    def page_done(done, total):
-                        # The stall watch reads stage_events; without a beat per
-                        # page a long fallback (~10 s a page) was cut as stalled
-                        # at 600 s after docling's work was already paid for.
-                        if stage_events is not None:
-                            with stage_events.get_lock():
-                                stage_events.value += 1
 
                     vlm_markdown = VLMConverter(on_progress=page_done).convert(Path(file_path))
                     if _docling_output_unusable(vlm_markdown):
@@ -750,6 +782,9 @@ def _warm_docling_loop(in_q, out_q, do_ocr: bool, do_table_structure: bool,
                         )
                     markdown = vlm_markdown
                     converter_used = "docling+vlm"
+                else:
+                    markdown, converter_used = _reread_lost_characters(
+                        file_path, markdown, converter, page_done)
                 reply = ("success", {
                     "markdown": markdown, "num_pages": num_pages,
                     "doc_name": doc_name, "doc_origin": doc_origin,

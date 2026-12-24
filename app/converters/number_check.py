@@ -48,8 +48,10 @@ def page_numbers(page) -> Counter:
     return numbers("\n".join(run for run, _x, _y in numeric_runs(page)))
 
 
-def numeric_runs(page) -> list[tuple[str, float, float]]:
-    """Each number on the page as (text, x centre, y centre), digits left-to-right."""
+def numeric_runs(page, joiners: str = "") -> list[tuple[str, float, float]]:
+    """Each number on the page as (text, x centre, y centre), digits left-to-right.
+    ``joiners``: glyphs that keep a number together when they stand inside it ("/" makes
+    12/95 one run, not two); at its ends they are left out, as without them."""
     chars = []
     for block in page.get_text("rawdict")["blocks"]:
         for line in block.get("lines", []):
@@ -62,10 +64,16 @@ def numeric_runs(page) -> list[tuple[str, float, float]]:
     runs, cur = [], []
 
     def close():
+        while cur and cur[0][3] in joiners:
+            cur.pop(0)
+        while cur and cur[-1][3] in joiners:
+            cur.pop()
+        if not cur:
+            return
         runs.append(("".join(x[3] for x in cur), (cur[0][1] + cur[-1][2]) / 2, cur[0][0]))
 
     for c in chars:
-        numeric = c[3] in _NUMERIC_GLYPHS
+        numeric = c[3] in _NUMERIC_GLYPHS or c[3] in joiners
         # Split on a non-digit glyph (Hebrew 'ו' in '101 ו-103'), a new line, a gap,
         # or x moving backwards (two lines a couple of points apart sort together).
         if cur and (not numeric or abs(c[0] - cur[-1][0]) > 2

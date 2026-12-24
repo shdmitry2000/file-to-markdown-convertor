@@ -56,8 +56,8 @@ def test_other_formats_convert_whole():
     class _Doc:
         name, origin = "memo", None
 
-        def export_to_markdown(self):
-            return "# memo"
+        def export_to_markdown(self, included_content_layers=None):
+            return "" if included_content_layers else "# memo"
 
         def num_pages(self):
             return 1
@@ -76,3 +76,61 @@ def test_other_formats_convert_whole():
     conv = _Conv()
     md, pages, *_ = docling_run.convert(conv, "/tmp/memo.docx")
     assert md == "# memo" and pages == 1 and conv.calls == [{}]
+
+
+def _word(path: Path) -> str:
+    """Two sections with the same header; the footer has text and a table with a logo."""
+    import io
+
+    import docx
+    from docx.shared import Cm
+    from PIL import Image
+
+    logo = io.BytesIO()
+    Image.new("RGB", (60, 60), "red").save(logo, format="PNG")
+
+    d = docx.Document()
+    d.add_paragraph("גוף המסמך")
+    d.add_section()
+    for i, s in enumerate(d.sections):
+        s.header.is_linked_to_previous = s.footer.is_linked_to_previous = False
+        s.header.paragraphs[0].text = "נוהל 17 גרסה 3"
+        s.footer.paragraphs[0].text = f"סיווג פנימי {i}"
+    table = d.sections[0].footer.add_table(1, 2, Cm(10))
+    table.cell(0, 0).text, table.cell(0, 1).text = "מאשר", "דנה כהן"
+    table.cell(0, 0).add_paragraph().add_run().add_picture(logo, Cm(1))
+    d.save(str(path))
+    return str(path)
+
+
+def test_word_headers_and_footers_follow_the_text_once(tmp_path):
+    from docling.document_converter import DocumentConverter
+
+    md, *_ = docling_run.convert(DocumentConverter(), _word(tmp_path / "נוהל.DOCX"))
+    body, _, extra = md.partition(f"\n\n{docling_run.WORD_EXTRA_HEADING}\n\n")
+    assert body == "גוף המסמך"
+    assert extra.count("נוהל 17 גרסה 3") == 1, "the same header in two sections is written once"
+    for text in ("סיווג פנימי 0", "סיווג פנימי 1", "מאשר", "דנה כהן"):
+        assert text in extra
+    assert "<!-- image" not in md, "a logo is not a picture of the document"
+
+
+def test_word_without_headers_gets_no_heading(tmp_path):
+    import docx
+    from docling.document_converter import DocumentConverter
+
+    d = docx.Document()
+    d.add_paragraph("רק טקסט")
+    d.save(str(tmp_path / "a.docx"))
+    assert docling_run.convert(DocumentConverter(), tmp_path / "a.docx")[0] == "רק טקסט"
+
+
+def test_word_with_only_a_header_stays_empty(tmp_path):
+    """The worker reports a file with no text; a header alone must not hide that."""
+    import docx
+    from docling.document_converter import DocumentConverter
+
+    d = docx.Document()
+    d.sections[0].header.paragraphs[0].text = "כותרת בלבד"
+    d.save(str(tmp_path / "a.docx"))
+    assert docling_run.convert(DocumentConverter(), tmp_path / "a.docx")[0] == ""

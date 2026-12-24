@@ -8,18 +8,23 @@ its pictures identified (image_ids), and every number docling wrote that the pag
 not have, digit for digit, is listed in a comment — docling has no VLM to fall back on,
 so a number it cannot vouch for is marked instead of passing as checked.
 
-Other formats (Word, PowerPoint …) are converted whole, as before.
+Other formats (Word, PowerPoint …) are converted whole. A Word file's page headers,
+footers and notes follow its text, under their own heading.
 """
 from __future__ import annotations
 
 import os
 
 import pymupdf
+from docling_core.types.doc import ContentLayer
 
-from .image_ids import annotate_images
+from .image_ids import PLACEHOLDER, annotate_images
 from .number_check import not_verbatim, numeric_runs
 from .table_compact import compact_tables
 from .table_rebuild import docling_markdown
+
+
+WORD_EXTRA_HEADING = "## Page headers, footers and notes"
 
 
 def batch_pages() -> int:
@@ -38,13 +43,26 @@ def _unverified(doc, pdf) -> str:
     return f"<!-- docling: numbers not verified against the page: {'; '.join(found)} -->" if found else ""
 
 
+def _word_extra(doc) -> str:
+    """A Word file's page headers, footers and foot/endnotes, which docling reads into its
+    furniture layer and leaves out of the export; "" when none. Once each: sections often
+    repeat the same header. Their pictures (logos) are dropped."""
+    text = doc.export_to_markdown(included_content_layers={ContentLayer.FURNITURE})
+    blocks = text.replace(PLACEHOLDER, "").split("\n\n")
+    kept = dict.fromkeys(b.strip() for b in blocks if b.strip())
+    return "\n\n".join([WORD_EXTRA_HEADING, *kept]) if kept else ""
+
+
 def convert(converter, source) -> tuple[str, int, str, str]:
     """``(markdown, pages, doc name, doc origin)`` for ``source``."""
     path = str(source)
     if not path.lower().endswith(".pdf"):
         doc = converter.convert(path).document
-        return compact_tables(annotate_images(doc.export_to_markdown(), doc)), doc.num_pages(), \
-            repr(doc.name), repr(doc.origin)
+        md = annotate_images(doc.export_to_markdown(), doc)
+        # Not for an empty body: the worker fails such a file ("no text"), header or not.
+        if md.strip() and path.lower().endswith(".docx"):
+            md = "\n\n".join(p for p in (md, _word_extra(doc)) if p)
+        return compact_tables(md), doc.num_pages(), repr(doc.name), repr(doc.origin)
     parts, ident = [], None
     with pymupdf.open(path) as pdf:
         total, size = pdf.page_count, batch_pages()

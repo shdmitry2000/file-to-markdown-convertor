@@ -56,8 +56,8 @@ Environment notes:
 ## Excel: formulas, not just numbers
 
 `.xlsx` / `.xlsm` route to the `excel` converter (`app/converters/excel/`), which
-keeps what a spreadsheet means rather than only what it shows. markitdown and
-docling both read Excel values-only, so a totals cell arrives as a bare number
+keeps what a spreadsheet means rather than only what it shows. docling
+reads Excel values-only, so a totals cell arrives as a bare number
 with nothing tying it to the rows behind it.
 
 Each sheet renders as one markdown table **per region** (several blocks on one
@@ -77,8 +77,8 @@ names, Table headers, freeze panes, then header/label inference — so **no LLM 
 called**. Nothing is recalculated either: a formula whose result Excel never
 saved is reported as `(no cached result)`, never computed and never guessed.
 
-Legacy `.xls` stays on markitdown (openpyxl cannot read it; xlrd exposes no
-formulas).
+Legacy `.xls` goes to the same converter, values only (openpyxl cannot read it;
+xlrd exposes no formulas).
 
 Tuning — all optional:
 

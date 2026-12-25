@@ -24,6 +24,8 @@ import re
 from collections import Counter
 from statistics import median
 
+from .number_check import numbers
+
 _TOKEN = re.compile(r"\d[\d,]*(?:\.\d+)?")
 _NUMBER_CELL = re.compile(r"[(\-−]?\s*\d[\d,]*(?:\.\d+)?\s*\)?\s*%?")
 _COL_TOL = 10.0  # pt: how much nearer another column a number must be to count
@@ -79,33 +81,43 @@ def _order_breaks(values: list[float], groups: list[int], tol: float) -> int:
     return min(up, len(steps) - up)
 
 
-def misplaced(markdown: str, runs: list[tuple[str, float, float]]) -> tuple[int, list[str]]:
-    """(numbers checked, problems) for the markdown tables against the page's runs."""
+def _positions(runs: list[tuple[str, float, float]]) -> dict[str, list[tuple[float, float]]]:
+    """Where each number of the page is printed."""
     where: dict[str, list[tuple[float, float]]] = {}
     for text, x, y in runs:
         for tok in _TOKEN.findall(text):
             if k := _key(tok):
                 where.setdefault(k, []).append((x, y))
+    return where
 
+
+def _placed(table: list[list[str]], where: dict) -> dict[tuple[int, int, str], tuple[float, float]]:
+    """The table's numbers that have one place on the page: (row, column, number) -> (x, y)."""
+    md_count = Counter(k for row in table for cell in row
+                       for t in _TOKEN.findall(cell) if (k := _key(t)))
+    # A number inside text ("258 יח"ד", "נתניה 42101", a dated header) sits
+    # wherever the text wraps; only a number-only cell is anchored.
+    cells = [(r, c, k) for r, row in enumerate(table) for c, cell in enumerate(row)
+             if _NUMBER_CELL.fullmatch(cell.replace("*", "").strip())
+             for tok in _TOKEN.findall(cell) if (k := _key(tok)) and md_count[k] == 1]
+    placed = {(r, c, k): where[k][0] for r, c, k in cells if len(where.get(k, ())) == 1}
+    if placed:
+        # A value also printed elsewhere on the page ("2024" in the title and in
+        # the column header) is anchored when one copy lies in the table's band.
+        top = min(y for _x, y in placed.values()) - _HEADER_REACH
+        bottom = max(y for _x, y in placed.values()) + _ROW_TOL
+        for r, c, k in cells:
+            inside = [p for p in where.get(k, ()) if top <= p[1] <= bottom]
+            if (r, c, k) not in placed and len(inside) == 1:
+                placed[(r, c, k)] = inside[0]
+    return placed
+
+
+def misplaced(markdown: str, runs: list[tuple[str, float, float]]) -> tuple[int, list[str]]:
+    """(numbers checked, problems) for the markdown tables against the page's runs."""
     checked, problems = 0, []
     for table in _tables(markdown):
-        md_count = Counter(k for row in table for cell in row
-                           for t in _TOKEN.findall(cell) if (k := _key(t)))
-        # A number inside text ("258 יח"ד", "נתניה 42101", a dated header) sits
-        # wherever the text wraps; only a number-only cell is anchored.
-        cells = [(r, c, k) for r, row in enumerate(table) for c, cell in enumerate(row)
-                 if _NUMBER_CELL.fullmatch(cell.replace("*", "").strip())
-                 for tok in _TOKEN.findall(cell) if (k := _key(tok)) and md_count[k] == 1]
-        placed = {(r, c, k): where[k][0] for r, c, k in cells if len(where.get(k, ())) == 1}
-        if placed:
-            # A value also printed elsewhere on the page ("2024" in the title and in
-            # the column header) is anchored when one copy lies in the table's band.
-            top = min(y for _x, y in placed.values()) - _HEADER_REACH
-            bottom = max(y for _x, y in placed.values()) + _ROW_TOL
-            for r, c, k in cells:
-                inside = [p for p in where.get(k, ()) if top <= p[1] <= bottom]
-                if (r, c, k) not in placed and len(inside) == 1:
-                    placed[(r, c, k)] = inside[0]
+        placed = _placed(table, _positions(runs))
         keys = [k for _r, _c, k in placed]
         xs = [p[0] for p in placed.values()]
         ys = [p[1] for p in placed.values()]
@@ -119,3 +131,32 @@ def misplaced(markdown: str, runs: list[tuple[str, float, float]]) -> tuple[int,
         if breaks := _order_breaks(xs, cols, _COL_TOL):
             problems.append(f"column order breaks {breaks}x")
     return checked, problems
+
+
+def corrected(markdown: str, runs: list[tuple[str, float, float]]) -> str | None:
+    """``markdown`` with its one misread number replaced by the page's own, or None when
+    that is not certain: one number the page does not have, one of the page's missing, the
+    two a misread apart (one digit, or their order), and the page's number printed in the
+    row and column of that cell, with another number of the page in each to show it."""
+    page = numbers("\n".join(text for text, _x, _y in runs))
+    got = numbers(markdown)
+    wrong, missing = list((got - page).elements()), list((page - got).elements())
+    if len(wrong) != 1 or len(missing) != 1 or wrong[0] in page or missing[0] in got:
+        return None
+    bad, good = str(wrong[0]), str(missing[0])
+    if len(bad) != len(good) or (Counter(bad) - Counter(good)).total() > 1:
+        return None
+    fixed = _TOKEN.sub(lambda m: f"{missing[0]:,}" + m[0][len(m[0].rstrip(",")):]
+                       if m[0].replace(",", "") == bad else m[0], markdown)
+    if numbers(fixed) != page or misplaced(fixed, runs)[1]:
+        return None
+    where = _positions(runs)
+    for table in _tables(fixed):
+        placed = _placed(table, where)
+        for (r, c, k), (x, y) in placed.items():
+            if k == good:
+                row = [q[1] for (r2, c2, _k), q in placed.items() if r2 == r and c2 != c]
+                col = [q[0] for (r2, c2, _k), q in placed.items() if c2 == c and r2 != r]
+                if row and col and abs(y - median(row)) <= _ROW_TOL and abs(x - median(col)) <= _COL_TOL:
+                    return fixed
+    return None

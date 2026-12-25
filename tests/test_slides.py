@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import multiprocessing
+import threading
+import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -123,6 +125,47 @@ def test_a_daily_cap_on_one_slide_cancels_the_queued_slides(tmp_path):
          pytest.raises(LLMDailyLimitError):
         conv.convert(p)
     assert vlm.transcribe_page.call_count < 5, vlm.transcribe_page.call_count
+
+
+def test_slides_are_sent_while_rendering_and_few_images_wait(tmp_path):
+    """The whole deck used to be rendered into memory before the first call."""
+    lock, held, peak, rendered_at_first_call = threading.Lock(), [0], [0], []
+    p = _pdf(tmp_path / "a.pdf", (960, 540), 20, words_per_page=20, creator="Keynote")
+    conv, done, rendered = SlidesConverter(vlm_concurrency=2), [], []
+
+    def render(page):
+        with lock:
+            held[0] += 1
+            peak[0] = max(peak[0], held[0])
+            rendered.append(page.number)
+        return str(page.number)
+
+    def answer(img):
+        with lock:
+            rendered_at_first_call.append(len(rendered))
+        time.sleep(0.02)
+        with lock:
+            held[0] -= 1
+            done.append(img)
+        return f"slide {img}"
+
+    conv._vlm = MagicMock(transcribe_page=answer)
+    with patch.object(SlidesConverter, "_render", side_effect=render):
+        out = conv.convert(p)
+    assert peak[0] <= 2 + 2, peak  # in a call + waiting for one
+    assert rendered_at_first_call[0] < 20 and len(done) == 20
+    assert out == "\n\n---\n\n".join(f"<!-- page {i + 1} -->\n\nslide {i}" for i in range(20))
+
+
+def test_a_failed_slide_stops_the_rendering(tmp_path):
+    p = _pdf(tmp_path / "a.pdf", (960, 540), 30, words_per_page=20, creator="Keynote")
+    conv = SlidesConverter(vlm_concurrency=1)
+    conv._vlm = MagicMock()
+    conv._vlm.transcribe_page.side_effect = ValueError("model refused")
+    with patch.object(SlidesConverter, "_render", return_value="IMG") as render, \
+         pytest.raises(ValueError, match="model refused"):
+        conv.convert(p)
+    assert render.call_count <= 5, render.call_count
 
 
 def test_every_slide_goes_to_the_vlm_in_order(tmp_path):

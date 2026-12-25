@@ -33,7 +33,8 @@ critical 224-page Bank Hapoalim report (duah_hapoalim.pdf):
 5. NUMBER CHECK on VLM pages that have a text layer: every number >= 1000 the
    VLM writes must be on the page (see number_check.py). A page that fails is
    transcribed once more by the same model (a stronger escalation model was removed in
-   1.4.8.5); if the better attempt still fails it is kept, logged,
+   1.4.8.5); if the better attempt has one misread number whose cell is certain, the
+   page's own number is put there (table_check.corrected); otherwise it is kept, logged,
    and tagged with an HTML comment listing the numbers, so the flag travels with
    the page into chunks. The same pass runs the TABLE CHECK (table_check.py):
    each number in a markdown table must sit in its row and column on the page,
@@ -58,13 +59,14 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Optional
 
-import pymupdf as fitz  # `fitz` is the deprecated alias for the same module
+# pymupdf is imported where a PDF is opened, not here: the import takes ~100 MB, and
+# the API process loads this module only to list the converters.
 
 from app.registry import register_converter
 from .base import PDFConverter
 from .image_ids import IMAGE_TAG
 from .number_check import not_on_page, not_verbatim, numbers, numeric_runs
-from .table_check import misplaced
+from .table_check import corrected, misplaced
 
 logger = logging.getLogger(__name__)
 
@@ -95,6 +97,7 @@ _BLANK_INK_MAX = 0.005
 
 def _ink(page) -> float:
     """Share of non-white pixels on the page, from a tiny grayscale render."""
+    import pymupdf as fitz
     pix = page.get_pixmap(dpi=24, colorspace=fitz.csGRAY)
     samples = pix.samples
     return sum(1 for v in samples if v < 230) / len(samples) if len(samples) else 0.0
@@ -231,6 +234,7 @@ class DbankConverter(PDFConverter):
         tables and every cell is re-read from the PDF as the batch loads; without it the
         layout model still detects tables and those pages go to the VLM.
         """
+        import pymupdf as fitz
         page = page or 1
         # The file's size and mtime with its path: on the pvc backend a re-upload under
         # the same name keeps the path, and its old batch must not answer for it.
@@ -316,6 +320,10 @@ class DbankConverter(PDFConverter):
         if not bad and not cells:
             logger.info("dbank: page %d number/table check passed on retry", page_index)
             return md
+        if not picture and (fixed := corrected(md, runs)):
+            logger.warning("dbank: page %d number %s misread twice, taken from the page", page_index,
+                           ", ".join(f"{v:,}" for v in bad))
+            return fixed
         notes = []
         if bad:
             shown = ", ".join(f"{v:,}" for v in bad[:20])
@@ -356,6 +364,7 @@ class DbankConverter(PDFConverter):
     # -- PDFConverter interface --------------------------------------------
 
     def convert(self, pdf_path: Path) -> str:
+        import pymupdf as fitz
         self.validate_path(pdf_path)
 
         # Each kept page becomes ["md", text, page] (final) or
@@ -509,6 +518,7 @@ class DbankConverter(PDFConverter):
         """What dbank does with one page (1-based) and what docling sees on it, for the
         Inspect layout overlay. The route comes from the conversion's own decision code
         with the VLM left out (nothing is sent); the boxes are docling's layout."""
+        import pymupdf as fitz
         from .layout import page_boxes
 
         # One page per docling call: the overlay asks for one page, and a 40-page

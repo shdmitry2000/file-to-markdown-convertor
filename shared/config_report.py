@@ -167,7 +167,7 @@ _MODULE_SPECS: dict[str, ModuleSpec] = {
         EnvSpec("MARKDOWN_API_URL", note="unset falls back to http://localhost:7001"),
         EnvSpec("EVALUATOR_SERVICE_URL"),
         # Sign-in and access. Every one changes who gets in or with what, silently.
-        EnvSpec("AUTH_MODE", note="internal (default) | both | oauth: passwords, IdP, or IdP only"),
+        EnvSpec("AUTH_MODE", note="both (default) | internal | oauth: IdP and passwords, passwords only, or IdP only"),
         EnvSpec("AUTHZ_MODE", note="hybrid (default) | ad_only: space roles only from the space ledger"),
         EnvSpec("AUTH_OIDC_NAME", note="sign-in button label"),
         EnvSpec("AUTH_OIDC_ISSUER", note="IdP issuer; the ID token's iss must equal it"),

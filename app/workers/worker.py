@@ -1058,6 +1058,9 @@ def _warm_dbank_loop(in_q, out_q) -> None:
         job = in_q.get()
         if job is None:
             return
+        if len(job) == 2 and job[0] == "slide-check":
+            out_q.put(("success", _check_slide_deck(job[1])))
+            continue
         if len(job) == 3 and job[0] == "layout":
             _, file_path, page = job
             try:
@@ -1097,6 +1100,14 @@ class _WarmDbankWorker(_WarmWorker):
     def convert(self, file_path: str, conversion_id: str, timeout_seconds: int,
                 llm_connector: dict | None = None) -> dict:
         return self._convert(file_path, conversion_id, timeout_seconds, llm_connector, ())
+
+    def running(self) -> bool:
+        return self._proc is not None and self._proc.is_alive()
+
+    def slide_deck(self, file_path: str, conversion_id: str, timeout_seconds: int) -> str | None:
+        """Why the PDF is a slide deck (_check_slide_deck), or None."""
+        return self._convert(file_path, conversion_id, timeout_seconds, None, (),
+                             job=("slide-check", file_path))
 
     def layout(self, file_path: str, layout_id: str, page: int, timeout_seconds: int) -> dict:
         """One page's route and boxes (DbankConverter.page_layout) — the Inspect overlay."""
@@ -1152,12 +1163,37 @@ def _dbank_reads_natively(file_path: str) -> bool | None:
         return None
 
 
-def _slide_deck_reason(file_path: str) -> str | None:
+def _check_slide_deck(file_path: str) -> str | None:
     """`is_slide_deck` that never raises: a precheck fault must not cost a document."""
     try:
         from app.converters.slides import is_slide_deck
         return is_slide_deck(file_path)
     except Exception as exc:  # noqa: BLE001 — unreadable file etc.; docling reports it properly
+        logger.warning("slide-deck precheck failed for %s: %s", file_path, exc)
+        return None
+
+
+def _slide_deck_target(file_path: str, converter_type: str, do_ocr: bool, result_queue,
+                       do_table_structure: bool = True) -> None:
+    """The check in a subprocess of its own (see _slide_deck_reason)."""
+    result_queue.put(("success", _check_slide_deck(file_path)))
+
+
+def _slide_deck_reason(file_path: str, conversion_id: str, timeout_seconds: int) -> str | None:
+    """Why the PDF is a slide deck, or None — asked outside this process: opening one PDF
+    here loaded the PDF library (~85 MB) for the life of the worker.
+
+    The warm dbank child answers when it is running; it converts the file next anyway.
+    When it is not, a short subprocess does: starting the child loads dbank's models
+    (~20 s in a pod), for nothing when the file is a deck."""
+    try:
+        if _warm_enabled() and _WARM_DBANK.running():
+            return _WARM_DBANK.slide_deck(file_path, conversion_id, timeout_seconds)
+        return _run_converter_with_timeout(file_path, conversion_id, "slide-check", timeout_seconds,
+                                           _target=_slide_deck_target)
+    except ConversionCancelled:
+        raise
+    except Exception as exc:  # noqa: BLE001 — a precheck fault must not cost a document
         logger.warning("slide-deck precheck failed for %s: %s", file_path, exc)
         return None
 
@@ -1207,7 +1243,7 @@ def _run_converter_with_timeout(
     # docling and every other converter are deliberately left as they are.
     # A precheck error never blocks the dbank path.
     if converter_type == "dbank":
-        reason = _slide_deck_reason(file_path)
+        reason = _slide_deck_reason(file_path, conversion_id, timeout_seconds)
         if reason:
             logger.info("[%s] slide deck detected (%s) — routing to the slides converter",
                         conversion_id, reason)

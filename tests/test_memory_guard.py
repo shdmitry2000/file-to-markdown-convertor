@@ -203,7 +203,7 @@ def test_heavy_subprocess_converters_unload_the_warm_children(monkeypatch, tmp_p
     pdf.write_bytes(b"%PDF-1.4")
     seen = []
     monkeypatch.setattr(w, "_stop_other_warm", seen.append)
-    monkeypatch.setattr(w, "_slide_deck_reason", lambda path: None)
+    monkeypatch.setattr(w, "_slide_deck_reason", lambda *_: None)
     monkeypatch.setattr(w, "_convert_in_subprocess", cold_targets.succeed_immediately)
     w._run_converter_with_timeout(str(pdf), "c1", converter, 30)
     assert seen == ([None] if stops else [])

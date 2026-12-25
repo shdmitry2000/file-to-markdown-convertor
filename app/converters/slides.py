@@ -34,10 +34,10 @@ import logging
 import re
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Semaphore
 from typing import Optional
 
-import pymupdf as fitz
-
+# pymupdf is imported where a PDF is opened, not here (see dbank.py).
 from app.registry import register_converter
 from .base import PDFConverter
 from .number_check import not_on_page, page_numbers
@@ -50,6 +50,7 @@ _ASPECT_TOL = 0.01            # relative tolerance on the 16:9 rule
 _VISUAL_MIN_IMAGE_FRAC = 0.40  # "visual" page: largest image covers >= this
 _VISUAL_MAX_WORDS = 40         # ... and the text layer has fewer words than this
 _IMAGE_MIN_AREA_FRAC = 0.10    # number check is skipped on slides with a figure (as dbank)
+_READY = 2                     # rendered slides that may wait for a free call
 _PAGE_SEP = "\n\n---\n\n"
 _PAGE_MARK = "<!-- page {} -->"
 
@@ -83,6 +84,7 @@ def _largest_image_frac(page) -> float:
 def is_slide_deck(pdf_path: Path | str) -> str | None:
     """Return why *pdf_path* is a slide deck (``metadata`` | ``aspect`` |
     ``visual``), or ``None`` when it should stay on the document lane."""
+    import pymupdf as fitz
     with fitz.open(str(pdf_path)) as doc:
         if doc.page_count == 0:
             return None
@@ -149,31 +151,39 @@ class SlidesConverter(PDFConverter):
 
     def convert(self, pdf_path: Path) -> str:
         self.validate_path(pdf_path)
+        import pymupdf as fitz
         from .image_ids import page_image_tags
-
-        jobs: list[tuple[str, object, int]] = []  # (img_b64, number-check ref | None, index)
-        tags: list[list[str]] = []  # per slide: its pictures, from the PDF's own images
-        with fitz.open(str(pdf_path)) as doc:
-            for i in range(doc.page_count):
-                page = doc[i]
-                ref = None if _largest_image_frac(page) >= _IMAGE_MIN_AREA_FRAC else page_numbers(page)
-                jobs.append((self._render(page), ref, i))
-                tags.append(page_image_tags(page, i + 1))
 
         self._ensure_vlm()
         from shared.llm_factory.core.resilience import max_concurrency
-        workers = min(self._vlm_concurrency or max_concurrency(), max(1, len(jobs)))
-        with ThreadPoolExecutor(max_workers=workers) as ex:
-            futs = [ex.submit(self._transcribe, *j) for j in jobs]
-            try:
-                parts = [f.result() for f in futs]
-            except BaseException:
-                # One failed slide fails the deck: drop the queued ones rather than let
-                # each wait out a busy model (180 s) first.
-                ex.shutdown(wait=False, cancel_futures=True)
-                raise
+        tags: list[list[str]] = []  # per slide: its pictures, from the PDF's own images
+        futs = []
+        with fitz.open(str(pdf_path)) as doc:
+            workers = min(self._vlm_concurrency or max_concurrency(), max(1, doc.page_count))
+            # A slide is sent as soon as it is rendered, and rendering waits while
+            # _READY images wait for a free call: a photo slide is 3-7 MB, and a whole
+            # deck of them was held in memory until the last answer. fitz stays on this
+            # thread; the pool threads only make the calls.
+            room = Semaphore(workers + _READY)
+            with ThreadPoolExecutor(max_workers=workers) as ex:
+                try:
+                    for i in range(doc.page_count):
+                        room.acquire()
+                        if (bad := next((f for f in futs if f.done() and f.exception()), None)):
+                            bad.result()  # a failed slide fails the deck now
+                        page = doc[i]
+                        ref = None if _largest_image_frac(page) >= _IMAGE_MIN_AREA_FRAC else page_numbers(page)
+                        tags.append(page_image_tags(page, i + 1))
+                        futs.append(ex.submit(self._transcribe, self._render(page), ref, i))
+                        futs[-1].add_done_callback(lambda _f: room.release())
+                    parts = [f.result() for f in futs]
+                except BaseException:
+                    # One failed slide fails the deck: drop the queued ones rather than let
+                    # each wait out a busy model (180 s) first.
+                    ex.shutdown(wait=False, cancel_futures=True)
+                    raise
 
-        logger.info("slides %s: %d slides -> vlm (x%d)", pdf_path.name, len(jobs), workers)
+        logger.info("slides %s: %d slides -> vlm (x%d)", pdf_path.name, len(parts), workers)
         parts = [(md.rstrip() + "\n\n" if md.strip() else "") + "\n".join(t) if t else md
                  for md, t in zip(parts, tags)]
-        return _PAGE_SEP.join(f"{_PAGE_MARK.format(i + 1)}\n\n{md}" for md, (_, _, i) in zip(parts, jobs))
+        return _PAGE_SEP.join(f"{_PAGE_MARK.format(i + 1)}\n\n{md}" for i, md in enumerate(parts))

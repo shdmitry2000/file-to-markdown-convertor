@@ -48,7 +48,7 @@ def _run(pages, docling_ret, vlm_outputs=None):
     vlm.transcribe_page.return_value = HEB
     if vlm_outputs:
         vlm.transcribe_page.side_effect = list(vlm_outputs)
-    with patch("app.converters.dbank.fitz.open", return_value=_fake_doc(pages)), \
+    with patch("pymupdf.open", return_value=_fake_doc(pages)), \
          patch.object(DbankConverter, "validate_path", return_value=None), \
          patch.object(DbankConverter, "_render", return_value="IMG_B64"), \
          patch.object(conv, "_docling_convert", return_value=docling_ret) as dmock, \
@@ -268,6 +268,27 @@ def test_value_in_the_wrong_column_flagged_when_retry_fails():
     assert "<!-- dbank: table cells not where the page has them: 1375592 not in column 2" in out
 
 
+
+def test_a_number_misread_twice_is_taken_from_the_page():
+    # one digit wrong, then two digits in the wrong order: the page has 1,715,080 there
+    out, _, vlm = _run([_page(HEB, rawdict=GRID)], (HEB, 1),
+                       vlm_outputs=[GRID_OK.replace("1,715,080", "1,715,680"),
+                                    GRID_OK.replace("1,715,080", "1,751,080")])
+    assert vlm.transcribe_page.call_count == 2
+    assert GRID_OK in out and "dbank:" not in out
+
+
+@pytest.mark.parametrize("answer, listed", [
+    (GRID_OK.replace("1,715,080", "9,999,080"), "9,999,080"),        # not a misread of it
+    (GRID_OK.replace("1,715,080", "1,715,680").replace("1,994,001", "-"), "1,715,680"),  # two missing
+    ("the total was 1,715,680; 2,505,293; 1,994,001; 1,375,592", "1,715,680"),  # no table cell
+    (GRID_SWAPPED.replace("1,715,080", "1,715,680"), "1,715,680"),   # another column
+])
+def test_an_uncertain_number_stays_flagged(answer, listed):
+    out, _, _vlm = _run([_page(HEB, rawdict=GRID)], (HEB, 1), vlm_outputs=[answer, answer])
+    assert listed in out and f"<!-- dbank: numbers not on the page: {listed} -->" in out
+
+
 def test_wrong_number_on_a_picture_page_fixed_by_retry():
     # Strauss Q1 2024 page 124: 332,559 for 332,359 went through, the page has a picture
     out, _, vlm = _run([_page(HEB, image=True, rawdict=TABLE)], (HEB, 0),
@@ -322,7 +343,7 @@ def test_a_failed_page_is_asked_once_more():
     def ensure():
         conv._vlm = vlm
 
-    with patch("app.converters.dbank.fitz.open", return_value=_fake_doc([_page(HEB, rawdict=GRID)])), \
+    with patch("pymupdf.open", return_value=_fake_doc([_page(HEB, rawdict=GRID)])), \
          patch.object(DbankConverter, "validate_path", return_value=None), \
          patch.object(DbankConverter, "_render", return_value="IMG_B64"), \
          patch.object(conv, "_docling_convert", return_value=(HEB, 1)), \
@@ -341,7 +362,7 @@ def test_a_daily_cap_on_one_page_cancels_the_queued_pages():
     vlm = MagicMock()
     vlm.transcribe_page.side_effect = LLMDailyLimitError("daily token limit reached")
     pages = [_page("", image=True) for _ in range(20)]
-    with patch("app.converters.dbank.fitz.open", return_value=_fake_doc(pages)), \
+    with patch("pymupdf.open", return_value=_fake_doc(pages)), \
          patch.object(DbankConverter, "validate_path", return_value=None), \
          patch.object(DbankConverter, "_render", return_value="IMG_B64"), \
          patch.object(conv, "_docling_convert", return_value=("", 0)), \
@@ -371,7 +392,7 @@ def test_vlm_only_sends_every_page_to_the_vlm():
     conv = DbankConverter(vlm_only=True)
     vlm = MagicMock()
     vlm.transcribe_page.return_value = HEB
-    with patch("app.converters.dbank.fitz.open", return_value=_fake_doc([_page(PROSE), _page(HEB)])), \
+    with patch("pymupdf.open", return_value=_fake_doc([_page(PROSE), _page(HEB)])), \
          patch.object(DbankConverter, "validate_path", return_value=None), \
          patch.object(DbankConverter, "_render", return_value="IMG_B64"), \
          patch.object(conv, "_docling_convert") as dmock, \
@@ -397,7 +418,7 @@ def _overlap_run(transcribe, docling):
     conv = DbankConverter()
     vlm = MagicMock()
     vlm.transcribe_page.side_effect = transcribe
-    with patch("app.converters.dbank.fitz.open", return_value=_fake_doc(pages)), \
+    with patch("pymupdf.open", return_value=_fake_doc(pages)), \
          patch.object(DbankConverter, "validate_path", return_value=None), \
          patch.object(DbankConverter, "_render", return_value="IMG_B64"), \
          patch.object(conv, "_docling_convert", side_effect=docling) as dmock, \

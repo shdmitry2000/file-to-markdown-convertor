@@ -1,4 +1,3 @@
-import gc
 import zmq
 import socket
 import json
@@ -1070,13 +1069,6 @@ def _warm_dbank_loop(in_q, out_q) -> None:
             _release_freed_memory()
             out_q.put(reply)
             continue
-        if layout is not None:
-            # A second set of models (~100 MB and more), of no use to a conversion: it
-            # goes before the document needs the memory. The next Inspect page loads it
-            # again (~1 s more); paging through Inspect with no conversion between keeps it.
-            layout = None
-            gc.collect()   # the models sit in reference cycles
-            _release_freed_memory()
         file_path, llm_connector = job
         try:
             from app.converters import vlm_lane

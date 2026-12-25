@@ -1,6 +1,7 @@
 """docling_run: PDFs in page batches, tables re-read from the PDF, unverified numbers marked."""
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pymupdf
@@ -134,3 +135,43 @@ def test_word_with_only_a_header_stays_empty(tmp_path):
     d.sections[0].header.paragraphs[0].text = "כותרת בלבד"
     d.save(str(tmp_path / "a.docx"))
     assert docling_run.convert(DocumentConverter(), tmp_path / "a.docx")[0] == ""
+
+
+def _grid(rows) -> pymupdf.Document:
+    """A one-page PDF with ``rows`` of numbers, columns 100 pt and lines 20 pt apart."""
+    doc = pymupdf.open()
+    page = doc.new_page()
+    for r, row in enumerate(rows):
+        for c, text in enumerate(row):
+            page.insert_text((72 + 100 * c, 100 + 20 * r), text, fontsize=10)
+    return doc
+
+
+def _marked(markdown, rows) -> str:
+    return docling_run._unverified(
+        SimpleNamespace(pages={1: None}, export_to_markdown=lambda page_no: markdown), _grid(rows))
+
+
+ROWS = [["1,215,462", "58,181", "65,507"], ["110,576", "10,871", "7,659"], ["52,887", "14,489", "35,572"]]
+
+
+def _md(rows) -> str:
+    lines = ["| " + " | ".join(r) + " |" for r in rows]
+    return "\n".join([lines[0], "|---|---|---|", *lines[1:]])
+
+
+def test_a_correct_table_is_not_marked():
+    assert _marked(_md(ROWS), ROWS) == ""
+
+
+def test_a_number_the_text_lost_is_marked():
+    got = _marked(_md([["1,215,462", "", "65,507"], *ROWS[1:]]), ROWS)
+    assert got == "<!-- docling: numbers missing or in the wrong table cell: p1: 58,181 missing -->"
+
+
+def test_numbers_in_each_others_row_are_marked():
+    # every number is on the page, so only the position tells
+    swapped = [["110,576", "58,181", "65,507"], ["1,215,462", "10,871", "7,659"], ROWS[2]]
+    got = _marked(_md(swapped), ROWS)
+    assert "110576 not in row 1" in got and "1215462 not in row 2" in got
+    assert "not verified" not in got

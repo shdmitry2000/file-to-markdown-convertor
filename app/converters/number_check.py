@@ -116,6 +116,7 @@ def lost_digit(markdown: str, runs) -> list[str]:
     page_text = "\n".join(text for text, _x, _y in runs)
     missing = [str(v) for v in (numbers(page_text) - numbers(markdown)).elements()]
     cut = {n[:i] + n[i + 1:] for n in missing for i in range(len(n))}
+    listed = not_on_page(markdown, numbers(page_text))  # reported there already
 
     def tokens(text):
         return [t for t in _DIGIT_RUN.findall(text) if "." not in t]
@@ -123,7 +124,7 @@ def lost_digit(markdown: str, runs) -> list[str]:
     out = []
     for tok in tokens(_COMMENTS.sub("", markdown)):
         digits = tok.replace(",", "")
-        if digits in cut:
+        if digits in cut and int(digits) not in listed:
             page[digits] -= 1
             if page[digits] < 0:
                 out.append(tok)

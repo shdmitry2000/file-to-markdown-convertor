@@ -253,10 +253,11 @@ def test_a_lost_digit_flagged_when_retry_fails():
     ("8,6", []), ("8.16", []),    # two digits lost; a decimal
     ("817 pages", ["817"]), ("817", ["817"]),
     ("250", []),                  # the page has a 250 of its own
+    ("3,603", []),                # not_on_page lists it already
 ])
 def test_lost_digit(text, found):
     from app.converters.number_check import lost_digit
-    page = {"817": "8,173", "250": "2,250 250"}.get(text.split()[0], "(8,616)")
+    page = {"817": "8,173", "250": "2,250 250", "3,603": "83,603"}.get(text.split()[0], "(8,616)")
     assert lost_digit(text, [(page, 0, 0)]) == found
 
 

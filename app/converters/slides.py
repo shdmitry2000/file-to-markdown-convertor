@@ -36,8 +36,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Optional
 
-import pymupdf as fitz
-
+# pymupdf is imported where a PDF is opened, not here (see dbank.py).
 from app.registry import register_converter
 from .base import PDFConverter
 from .number_check import not_on_page, page_numbers
@@ -83,6 +82,7 @@ def _largest_image_frac(page) -> float:
 def is_slide_deck(pdf_path: Path | str) -> str | None:
     """Return why *pdf_path* is a slide deck (``metadata`` | ``aspect`` |
     ``visual``), or ``None`` when it should stay on the document lane."""
+    import pymupdf as fitz
     with fitz.open(str(pdf_path)) as doc:
         if doc.page_count == 0:
             return None
@@ -149,6 +149,7 @@ class SlidesConverter(PDFConverter):
 
     def convert(self, pdf_path: Path) -> str:
         self.validate_path(pdf_path)
+        import pymupdf as fitz
         from .image_ids import page_image_tags
 
         jobs: list[tuple[str, object, int]] = []  # (img_b64, number-check ref | None, index)

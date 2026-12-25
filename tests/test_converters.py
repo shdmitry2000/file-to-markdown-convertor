@@ -36,7 +36,7 @@ def test_vlm_converter_success(sample_pdf):
     client = MagicMock()
     client.vision_sync.return_value = "```markdown\n# Test Document\n\nConverted using VLM\n```"
     with patch("app.converters.vlm_lane.client", return_value=client):
-        with patch("app.converters.dbank.fitz.open") as mock_fitz_open:
+        with patch("pymupdf.open") as mock_fitz_open:
             mock_pdf = MagicMock()
             mock_fitz_open.return_value.__enter__.return_value = mock_pdf
             mock_pdf.page_count = 1

@@ -48,7 +48,7 @@ def _run(pages, docling_ret, vlm_outputs=None):
     vlm.transcribe_page.return_value = HEB
     if vlm_outputs:
         vlm.transcribe_page.side_effect = list(vlm_outputs)
-    with patch("app.converters.dbank.fitz.open", return_value=_fake_doc(pages)), \
+    with patch("pymupdf.open", return_value=_fake_doc(pages)), \
          patch.object(DbankConverter, "validate_path", return_value=None), \
          patch.object(DbankConverter, "_render", return_value="IMG_B64"), \
          patch.object(conv, "_docling_convert", return_value=docling_ret) as dmock, \
@@ -322,7 +322,7 @@ def test_a_failed_page_is_asked_once_more():
     def ensure():
         conv._vlm = vlm
 
-    with patch("app.converters.dbank.fitz.open", return_value=_fake_doc([_page(HEB, rawdict=GRID)])), \
+    with patch("pymupdf.open", return_value=_fake_doc([_page(HEB, rawdict=GRID)])), \
          patch.object(DbankConverter, "validate_path", return_value=None), \
          patch.object(DbankConverter, "_render", return_value="IMG_B64"), \
          patch.object(conv, "_docling_convert", return_value=(HEB, 1)), \
@@ -341,7 +341,7 @@ def test_a_daily_cap_on_one_page_cancels_the_queued_pages():
     vlm = MagicMock()
     vlm.transcribe_page.side_effect = LLMDailyLimitError("daily token limit reached")
     pages = [_page("", image=True) for _ in range(20)]
-    with patch("app.converters.dbank.fitz.open", return_value=_fake_doc(pages)), \
+    with patch("pymupdf.open", return_value=_fake_doc(pages)), \
          patch.object(DbankConverter, "validate_path", return_value=None), \
          patch.object(DbankConverter, "_render", return_value="IMG_B64"), \
          patch.object(conv, "_docling_convert", return_value=("", 0)), \
@@ -371,7 +371,7 @@ def test_vlm_only_sends_every_page_to_the_vlm():
     conv = DbankConverter(vlm_only=True)
     vlm = MagicMock()
     vlm.transcribe_page.return_value = HEB
-    with patch("app.converters.dbank.fitz.open", return_value=_fake_doc([_page(PROSE), _page(HEB)])), \
+    with patch("pymupdf.open", return_value=_fake_doc([_page(PROSE), _page(HEB)])), \
          patch.object(DbankConverter, "validate_path", return_value=None), \
          patch.object(DbankConverter, "_render", return_value="IMG_B64"), \
          patch.object(conv, "_docling_convert") as dmock, \
@@ -397,7 +397,7 @@ def _overlap_run(transcribe, docling):
     conv = DbankConverter()
     vlm = MagicMock()
     vlm.transcribe_page.side_effect = transcribe
-    with patch("app.converters.dbank.fitz.open", return_value=_fake_doc(pages)), \
+    with patch("pymupdf.open", return_value=_fake_doc(pages)), \
          patch.object(DbankConverter, "validate_path", return_value=None), \
          patch.object(DbankConverter, "_render", return_value="IMG_B64"), \
          patch.object(conv, "_docling_convert", side_effect=docling) as dmock, \

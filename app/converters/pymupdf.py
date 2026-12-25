@@ -4,7 +4,6 @@ PDF-to-Markdown converter backed by pymupdf4llm.
 
 from pathlib import Path
 
-import pymupdf4llm
 from app.registry import register_converter
 from .base import PDFConverter
 
@@ -24,6 +23,8 @@ class PyMuPDFConverter(PDFConverter):
     """
 
     def convert(self, pdf_path: Path) -> str:
+        import pymupdf4llm  # here, not at the top: ~100 MB the API process never uses
+
         self.validate_path(pdf_path)
         # PyMuPDF 2.0 OCRs pages it judges scanned, with tesseract and English by
         # default: the image ships no tesseract and the documents are Hebrew. The

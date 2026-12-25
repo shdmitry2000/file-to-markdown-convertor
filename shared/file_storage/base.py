@@ -15,8 +15,10 @@ what it costs today.
 from __future__ import annotations
 
 import shutil
+import time
+import uuid
 from abc import ABC, abstractmethod
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO, Iterator, Optional
@@ -40,6 +42,9 @@ class ObjectInfo:
 
 #: Chunk size for streamed reads and writes.
 CHUNK_SIZE = 1024 * 1024
+#: Temp files of LocalFileStore writes; one not written to for this long is dead.
+PARTIAL = ".*.partial"
+PARTIAL_MAX_AGE_SECONDS = 3600
 
 
 class FileStore(ABC):
@@ -136,16 +141,31 @@ class LocalFileStore(FileStore):
         path = self._writable_path(key)
         # Same-directory temp + atomic replace: a reader polling for the converted
         # markdown must never observe a half-written file.
-        tmp = path.with_name(f".{path.name}.partial")
-        tmp.write_bytes(data)
-        tmp.replace(path)
+        with self._replacing(path) as tmp:
+            tmp.write_bytes(data)
 
     def write_fileobj(self, key: str, fileobj: BinaryIO) -> None:
         path = self._writable_path(key)
-        tmp = path.with_name(f".{path.name}.partial")
-        with open(tmp, "wb") as out:
+        # What a write killed in the middle left: it held the disk space for good.
+        for old in path.parent.glob(PARTIAL):
+            with suppress(OSError):
+                if time.time() - old.stat().st_mtime > PARTIAL_MAX_AGE_SECONDS:
+                    old.unlink()
+        with self._replacing(path) as tmp, open(tmp, "wb") as out:
             shutil.copyfileobj(fileobj, out, CHUNK_SIZE)
-        tmp.replace(path)
+
+    @contextmanager
+    def _replacing(self, path: Path) -> Iterator[Path]:
+        """A temp file of this write only, renamed over `path`, or removed if it fails.
+        Named after `path`, two uploads of one name wrote into the same temp file and
+        the stored file was a mix of both."""
+        tmp = path.with_name(f".{uuid.uuid4().hex}.partial")
+        try:
+            yield tmp
+            tmp.replace(path)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
 
     def iter_chunks(self, key: str, chunk_size: int = CHUNK_SIZE) -> Iterator[bytes]:
         with open(self._path(key), "rb") as f:
@@ -177,7 +197,7 @@ class LocalFileStore(FileStore):
             return []
         entries = []
         for path in root.rglob("*"):
-            if not path.is_file():
+            if path.match(PARTIAL) or not path.is_file():  # a write still going
                 continue
             stat = path.stat()
             entries.append(ObjectInfo(

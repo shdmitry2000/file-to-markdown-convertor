@@ -15,12 +15,9 @@ dependencies = [
     "transformers>=4.40.0",
     "huggingface-hub>=1.3.0",
     "pymupdf>=2.0",
-    "markitdown[all]>=0.0.0",
-    # Direct dependency of the formula-aware excel converter. It also arrives
-    # transitively via markitdown[all], but that is not a contract we control.
+    # The formula-aware excel converter.
     "openpyxl>=3.1",
-    # Legacy .xls for the same converter (openpyxl cannot read it). Also pulled in
-    # by markitdown[all], which must not decide whether .xls works.
+    # Legacy .xls for the same converter (openpyxl cannot read it).
     "xlrd>=2.0.1",
     "httpx>=0.27.0",
     "pillow>=12.3.0",
@@ -33,7 +30,9 @@ dependencies = [
     # one litellm across services.
     "litellm>=1.84.0,<2.0.0",
     "google-auth>=2.56.0",
-    "google-cloud-aiplatform>=1.163.0",
+    # The native Gemini client (shared/llm_factory gemini_client). litellm calls Vertex over
+    # HTTP with google-auth, so the Vertex SDK (google-cloud-aiplatform) is not needed.
+    "google-genai>=2.29.0",
     # Worker spans (convert_file, docling.convert, write_output). Without the SDK
     # TRACING_BACKEND=log is a no-op and the worker logs "SDK not installed".
     # gRPC exporter as in the gateway image: with an otel/dynatrace backend set,

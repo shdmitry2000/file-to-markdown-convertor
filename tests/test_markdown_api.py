@@ -236,7 +236,7 @@ def test_capabilities_endpoint(client):
     # Verify expected converters are present
     converter_names = [c["name"] for c in converters]
     assert "pymupdf" in converter_names
-    assert "markitdown" in converter_names
+    assert "markitdown" not in converter_names  # removed: docling reads every format it did
     assert "vlm" in converter_names
     assert "docling" in converter_names
     

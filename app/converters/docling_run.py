@@ -5,8 +5,9 @@ A PDF is converted DOCLING_BATCH_PAGES pages at a time (page_range): TableFormer
 whole 224-page report peaked at 5.8 GB, above the 5.3 GB pod, while a batch is released
 before the next one loads. Each batch's tables are re-read from the PDF (table_rebuild),
 its pictures identified (image_ids), and every number docling wrote that the page does
-not have, digit for digit, is listed in a comment — docling has no VLM to fall back on,
-so a number it cannot vouch for is marked instead of passing as checked.
+not have, digit for digit, is listed in a comment, as are numbers it lost or put in the
+wrong table cell — docling has no VLM to fall back on, so a number it cannot vouch for is
+marked instead of passing as checked.
 
 Other formats (Word, PowerPoint …) are converted whole. A Word file's page headers,
 footers and notes follow its text, under their own heading.
@@ -19,7 +20,8 @@ import pymupdf
 from docling_core.types.doc import ContentLayer
 
 from .image_ids import PLACEHOLDER, annotate_images
-from .number_check import not_verbatim, numeric_runs
+from .number_check import not_verbatim, numbers, numeric_runs
+from .table_check import misplaced
 from .table_compact import compact_tables
 from .table_rebuild import docling_markdown
 
@@ -34,13 +36,22 @@ def batch_pages() -> int:
 
 
 def _unverified(doc, pdf) -> str:
-    """A comment naming, per page, the numbers the page does not have; "" when none."""
-    found = []
+    """Comments naming, per page, the numbers to check; "" when none. First the numbers the
+    page does not have. Then the page's numbers the text lost, and table numbers in another
+    row or column than on the page: a row boundary drawn in the wrong place does both, and
+    leaves only real numbers behind."""
+    found, tables = [], []
     for page_no in sorted(getattr(doc, "pages", {}) or {}):
-        broken = not_verbatim(doc.export_to_markdown(page_no=page_no), numeric_runs(pdf[page_no - 1]))
-        if broken:
+        md, runs = doc.export_to_markdown(page_no=page_no), numeric_runs(pdf[page_no - 1])
+        if broken := not_verbatim(md, runs):
             found.append(f"p{page_no}: {', '.join(broken[:10])}")
-    return f"<!-- docling: numbers not verified against the page: {'; '.join(found)} -->" if found else ""
+        lost = sorted((numbers("\n".join(r[0] for r in runs)) - numbers(md)).elements())
+        wrong = [f"{n:,} missing" for n in lost[:10]] + misplaced(md, runs)[1][:10]
+        if wrong:
+            tables.append(f"p{page_no}: {', '.join(wrong)}")
+    return "\n\n".join(f"<!-- docling: {what}: {'; '.join(pages)} -->" for what, pages in (
+        ("numbers not verified against the page", found),
+        ("numbers missing or in the wrong table cell", tables)) if pages)
 
 
 def _word_extra(doc) -> str:

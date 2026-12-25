@@ -231,6 +231,35 @@ def test_wrong_number_fixed_by_retry():
     assert "1,536,691" in out and "dbank:" not in out
 
 
+def test_a_lost_digit_fixed_by_retry():
+    # Tempo page 98: (8,16) for (8,616) went through, it reads as the list "8, 16"
+    out, _, vlm = _run([_page(HEB, rawdict=TABLE)], (HEB, 1),
+                       vlm_outputs=["| 91,39 | 1,536,691 |", "| 91,394 | 1,536,691 |"])
+    assert vlm.transcribe_page.call_count == 2
+    assert "91,394" in out and "dbank:" not in out
+
+
+def test_a_lost_digit_flagged_when_retry_fails():
+    out, _, vlm = _run([_page(HEB, rawdict=TABLE)], (HEB, 1),
+                       vlm_outputs=["| 91,39 | 1,536,691 |", "| 9,394 | 1,53,691 |"])
+    assert vlm.transcribe_page.call_count == 2
+    assert "<!-- dbank: numbers with a digit lost: 91,39 -->" in out
+
+
+@pytest.mark.parametrize("text, found", [
+    ("(8,16)", ["8,16"]), ("861", ["861"]), ("616", ["616"]),
+    ("8,616 and 616", []),        # the page's number is there
+    ("8, 16, 86", []),            # small numbers, not one number
+    ("8,6", []), ("8.16", []),    # two digits lost; a decimal
+    ("817 pages", ["817"]), ("817", ["817"]),
+    ("250", []),                  # the page has a 250 of its own
+])
+def test_lost_digit(text, found):
+    from app.converters.number_check import lost_digit
+    page = {"817": "8,173", "250": "2,250 250"}.get(text.split()[0], "(8,616)")
+    assert lost_digit(text, [(page, 0, 0)]) == found
+
+
 def test_wrong_number_flagged_when_retry_fails():
     out, _, vlm = _run([_page(HEB, rawdict=TABLE)], (HEB, 1),
                        vlm_outputs=["| 91,394 | 1,536,991 |", "| 91,394 | 1,536,901 |"])

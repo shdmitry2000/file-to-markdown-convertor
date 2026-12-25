@@ -65,7 +65,7 @@ from typing import Optional
 from app.registry import register_converter
 from .base import PDFConverter
 from .image_ids import IMAGE_TAG
-from .number_check import not_on_page, not_verbatim, numbers, numeric_runs
+from .number_check import lost_digit, not_on_page, not_verbatim, numbers, numeric_runs
 from .table_check import corrected, misplaced
 
 logger = logging.getLogger(__name__)
@@ -293,8 +293,8 @@ class DbankConverter(PDFConverter):
         return False
 
     def _transcribe_checked(self, img_b64: str, runs, page_index: int, picture: bool = False) -> str:
-        """Transcribe a page; if it has numbers the page does not, or numbers in the
-        wrong table cell, try once more. ``runs``: the page's numeric_runs; ``picture``:
+        """Transcribe a page; if it has numbers the page does not, numbers that lost a
+        digit, or numbers in the wrong table cell, try once more. ``runs``: the page's numeric_runs; ``picture``:
         the page has a large picture, which may hold numbers the text layer does not."""
         md = self._vlm.transcribe_page(img_b64)
         if not md.strip():
@@ -307,17 +307,18 @@ class DbankConverter(PDFConverter):
             if picture:
                 # A letterhead image has numbers of its own (an auditor's phone list), so
                 # an extra number counts only when one of the page's numbers is missing.
-                return not_on_page(_VISUAL.sub("", text), ref) if ref - numbers(text) else [], []
-            return not_on_page(text, ref), misplaced(text, runs)[1]
+                own = _VISUAL.sub("", text)
+                return not_on_page(own, ref) if ref - numbers(text) else [], lost_digit(own, runs), []
+            return not_on_page(text, ref), lost_digit(text, runs), misplaced(text, runs)[1]
 
-        bad, cells = check(md)
-        if not bad and not cells:
+        bad, short, cells = check(md)
+        if not bad and not short and not cells:
             return md
         retry = self._vlm.transcribe_page(img_b64)
-        retry_bad, retry_cells = check(retry)
-        if len(retry_bad) + len(retry_cells) < len(bad) + len(cells):
-            md, bad, cells = retry, retry_bad, retry_cells
-        if not bad and not cells:
+        retry_bad, retry_short, retry_cells = check(retry)
+        if len(retry_bad) + len(retry_short) + len(retry_cells) < len(bad) + len(short) + len(cells):
+            md, bad, short, cells = retry, retry_bad, retry_short, retry_cells
+        if not bad and not short and not cells:
             logger.info("dbank: page %d number/table check passed on retry", page_index)
             return md
         if not picture and (fixed := corrected(md, runs)):
@@ -330,6 +331,11 @@ class DbankConverter(PDFConverter):
             logger.warning("dbank: page %d has numbers not on the page after retry: %s",
                            page_index, shown)
             notes.append(f"<!-- dbank: numbers not on the page: {shown} -->")
+        if short:
+            shown = "; ".join(short[:20])
+            logger.warning("dbank: page %d has numbers with a digit lost after retry: %s",
+                           page_index, shown)
+            notes.append(f"<!-- dbank: numbers with a digit lost: {shown} -->")
         if cells:
             shown = "; ".join(cells[:20])
             logger.warning("dbank: page %d has table cells off their place after retry: %s",

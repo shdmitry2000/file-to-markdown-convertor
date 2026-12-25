@@ -33,7 +33,8 @@ critical 224-page Bank Hapoalim report (duah_hapoalim.pdf):
 5. NUMBER CHECK on VLM pages that have a text layer: every number >= 1000 the
    VLM writes must be on the page (see number_check.py). A page that fails is
    transcribed once more by the same model (a stronger escalation model was removed in
-   1.4.8.5); if the better attempt still fails it is kept, logged,
+   1.4.8.5); if the better attempt has one misread number whose cell is certain, the
+   page's own number is put there (table_check.corrected); otherwise it is kept, logged,
    and tagged with an HTML comment listing the numbers, so the flag travels with
    the page into chunks. The same pass runs the TABLE CHECK (table_check.py):
    each number in a markdown table must sit in its row and column on the page,
@@ -65,7 +66,7 @@ from app.registry import register_converter
 from .base import PDFConverter
 from .image_ids import IMAGE_TAG
 from .number_check import not_on_page, not_verbatim, numbers, numeric_runs
-from .table_check import misplaced
+from .table_check import corrected, misplaced
 
 logger = logging.getLogger(__name__)
 
@@ -319,6 +320,10 @@ class DbankConverter(PDFConverter):
         if not bad and not cells:
             logger.info("dbank: page %d number/table check passed on retry", page_index)
             return md
+        if not picture and (fixed := corrected(md, runs)):
+            logger.warning("dbank: page %d number %s misread twice, taken from the page", page_index,
+                           ", ".join(f"{v:,}" for v in bad))
+            return fixed
         notes = []
         if bad:
             shown = ", ".join(f"{v:,}" for v in bad[:20])

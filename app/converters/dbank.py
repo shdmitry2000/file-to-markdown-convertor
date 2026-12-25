@@ -59,7 +59,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Optional
 
-import pymupdf as fitz  # `fitz` is the deprecated alias for the same module
+# pymupdf is imported where a PDF is opened, not here: the import takes ~100 MB, and
+# the API process loads this module only to list the converters.
 
 from app.registry import register_converter
 from .base import PDFConverter
@@ -96,6 +97,7 @@ _BLANK_INK_MAX = 0.005
 
 def _ink(page) -> float:
     """Share of non-white pixels on the page, from a tiny grayscale render."""
+    import pymupdf as fitz
     pix = page.get_pixmap(dpi=24, colorspace=fitz.csGRAY)
     samples = pix.samples
     return sum(1 for v in samples if v < 230) / len(samples) if len(samples) else 0.0
@@ -232,6 +234,7 @@ class DbankConverter(PDFConverter):
         tables and every cell is re-read from the PDF as the batch loads; without it the
         layout model still detects tables and those pages go to the VLM.
         """
+        import pymupdf as fitz
         page = page or 1
         # The file's size and mtime with its path: on the pvc backend a re-upload under
         # the same name keeps the path, and its old batch must not answer for it.
@@ -361,6 +364,7 @@ class DbankConverter(PDFConverter):
     # -- PDFConverter interface --------------------------------------------
 
     def convert(self, pdf_path: Path) -> str:
+        import pymupdf as fitz
         self.validate_path(pdf_path)
 
         # Each kept page becomes ["md", text, page] (final) or
@@ -514,6 +518,7 @@ class DbankConverter(PDFConverter):
         """What dbank does with one page (1-based) and what docling sees on it, for the
         Inspect layout overlay. The route comes from the conversion's own decision code
         with the VLM left out (nothing is sent); the boxes are docling's layout."""
+        import pymupdf as fitz
         from .layout import page_boxes
 
         # One page per docling call: the overlay asks for one page, and a 40-page

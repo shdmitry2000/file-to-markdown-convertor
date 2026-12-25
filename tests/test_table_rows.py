@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import pymupdf
 from docling_core.types.doc import BoundingBox, CoordOrigin, TableCell, TableData
 
-from app.converters.table_rows import _in_reading_order, _items, repair
+from app.converters.table_rows import _in_reading_order, _items, _lines, _row, _torn, repair
 
 X = [60, 160, 260, 360]  # where each column is printed
 HEAD = ["Total", "Land", "Cars", "Item"]
@@ -101,3 +101,42 @@ def test_the_brackets_of_a_number_are_not_left_beside_it():
     words = [(71, 0, 74, 10, ")"), (74, 0, 101, 10, "88,696"), (101, 0, 105, 10, "("), (150, 0, 154, 10, "-")]
     page = SimpleNamespace(get_text=lambda _kind: words)
     assert _items(page, [(")88,696(", 88, 5)], (0, 0, 200, 20)) == [(5, 71, 105, "(88,696)"), (5, 150, 154, "-")]
+
+
+def test_a_percentage_is_not_doubled():
+    # Strauss Q1 2024 page 37: '11.2%' is one word of the page, its number another: '11.2%11.2'
+    page = SimpleNamespace(get_text=lambda _kind: [(263, 0, 288, 10, "11.2%"), (263, 30, 288, 40, "(0.8%)")])
+    items = _items(page, [("11.2", 272, 5), ("(0.8", 270, 35), (")", 286, 35)], (200, 0, 300, 50))
+    assert [_row(line, [(260, 290)]) for _y, line in _lines(items)] == [["11.2%"], ["(0.8%)"]]
+
+
+def test_a_labels_bracket_stored_with_a_far_number_is_kept():
+    # Hapoalim Q1 2026 page 149: the ')' of '(loss)' and '356', 60 pt apart, are one word
+    words = [(509, 0, 512, 10, "("), (489, 0, 509, 10, "הפסד"), (424, 0, 489, 10, ")356")]
+    items = _items(SimpleNamespace(get_text=lambda _kind: words), [("356", 430, 5), (")", 488, 5), ("(", 511, 5)],
+                   (400, 0, 540, 20))
+    assert sorted(i[3] for i in items) == ["(", ")", "356", "הפסד"]
+
+
+def test_a_number_printed_close_to_its_label_stays_in_its_column():
+    # Hapoalim Q1 2026 page 176: 6,865 stands 4 pt from its label
+    columns = [(350, 372), (400, 425), (429, 533)]
+    line = [(358, 371, "954"), (406, 425, "6,865"), (429, 450, "נגזרים"), (452, 481, "מכשירים")]
+    assert _row(line, columns) == ["954", "6,865", "מכשירים נגזרים"]
+    assert _row([(429, 450, "2024"), (452, 481, "ליום")], columns) == ["", "", "ליום 2024"]
+
+
+def test_a_cell_over_several_lines_is_not_torn_from_its_numbers():
+    # Strauss Q1 2024 page 37, an explanation column; Amram 2024 page 84, numbers at half height of a label
+    assert _torn([["2,539", "", "Assets"], ["", "rose with sales", ""]], [100, 112], 11)
+    assert _torn([["", "Beit Shemesh"], ["40,718", ""], ["", "site 73146"]], [100, 106, 112], 11)
+    assert _torn([["rose in 2,024 sites", "Risk"], ["and fell", ""]], [100, 112], 11)  # Amram 2024 page 89: only text
+    assert not _torn([["not audited", ""], ["2,539", "Assets"], ["", "Long-term"], ["517", "loans"], ["8,170", ""]],
+                     [90, 100, 112, 124, 136], 11)
+
+
+def test_a_heading_cell_docling_did_not_mark_is_kept():
+    table = _table(BROKEN)
+    table.data.table_cells[1].column_header = False
+    assert repair(table, _page(), 842)
+    assert _rows(table) == [HEAD, *ROWS]

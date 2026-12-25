@@ -24,6 +24,7 @@ from .number_check import not_verbatim, numbers, numeric_runs
 from .table_check import misplaced
 from .table_compact import compact_tables
 from .table_rebuild import docling_markdown
+from .word_prepare import prepared
 
 
 WORD_EXTRA_HEADING = "## Page headers, footers and notes"
@@ -68,7 +69,11 @@ def convert(converter, source) -> tuple[str, int, str, str]:
     """``(markdown, pages, doc name, doc origin)`` for ``source``."""
     path = str(source)
     if not path.lower().endswith(".pdf"):
-        doc = converter.convert(path).document
+        if path.lower().endswith(".docx"):
+            with prepared(path) as source:
+                doc = converter.convert(source).document
+        else:
+            doc = converter.convert(path).document
         md = annotate_images(doc.export_to_markdown(), doc)
         # Not for an empty body: the worker fails such a file ("no text"), header or not.
         if md.strip() and path.lower().endswith(".docx"):

@@ -114,6 +114,9 @@ def pdf_converter(*, do_ocr: bool, do_table_structure: bool, office: bool = Fals
     from docling.datamodel.base_models import InputFormat
     from docling.datamodel.backend_options import HTMLBackendOptions
     from docling.document_converter import DocumentConverter, HTMLFormatOption, PdfFormatOption
+    if do_table_structure:
+        from .table_image_resize import install
+        install()
     formats = {
         InputFormat.PDF: PdfFormatOption(pipeline_options=pdf_pipeline_options(
             do_ocr=do_ocr, do_table_structure=do_table_structure)),

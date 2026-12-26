@@ -39,9 +39,7 @@ FROM registry.access.redhat.com/ubi10/python-312-minimal@sha256:4f06014b257723c9
 USER 0
 WORKDIR /app
 
-# Runtime libraries the post-install guards below need at build time. opencv is
-# swapped for its headless build further down, so the GL/X11 stack it used to
-# link against (mesa-libGL, libxcb, libXext, libSM, libICE) is not installed.
+# Runtime libraries the post-install guards below need at build time.
 RUN microdnf install -y \
     libgomp \
     glib2 \
@@ -56,8 +54,8 @@ COPY ./app ./app
 
 # Install ALL dependencies from uv.lock, not a fresh resolve of pyproject.toml.
 # A fresh resolve floats every package to the newest release: the 1.4.1 build
-# pulled ~100 versions the lock never had (pandas 3, opencv 5 headless-only,
-# google-cloud-aiplatform 2) and broke the opencv swap below. --inexact keeps
+# pulled ~100 versions the lock never had (pandas 3,
+# google-cloud-aiplatform 2). --inexact keeps
 # what the base venv already holds (pip, uv itself).
 #
 # Target /opt/app-root explicitly. UV_SYSTEM_PYTHON, which this used to set,
@@ -70,42 +68,22 @@ ENV HF_HOME=/root/.cache/huggingface
 RUN mkdir -p "${HF_HOME}"
 RUN UV_PROJECT_ENVIRONMENT=/opt/app-root uv sync --frozen --no-dev --inexact --no-cache
 
-# Swap opencv-python for opencv-python-headless at the same version. The GUI
-# build links against mesa-libGL, and mesa drags libX11, llvm-libs and the
-# rust/node crates bundled in mesa-dri-drivers into the image — the 2026-09-24
-# Xray export flagged libX11 CVE-2026-88806 (High) and rustls-webpki
-# CVE-2026-93599 (High) there, with no Red Hat fix at any version. Nothing here
-# opens a window: cv2 is imported by docling-ibm-models (layout, tableformer),
-# transformers and pymupdf for array/image work only, which headless provides
-# under the same `cv2` module name.
-#
-# To restore the GUI build, delete this block and put mesa-libGL, libxcb,
-# libXext, libSM and libICE back in both microdnf installs.
-RUN CV=$($VENV -c "import importlib.metadata as m; print(m.version('opencv-python'))") \
- && uv pip uninstall --python $VENV opencv-python \
- && uv pip install --python $VENV --no-cache-dir "opencv-python-headless==$CV" \
- && $VENV -c "import importlib.util as u, cv2, docling_ibm_models; \
-      assert u.find_spec('cv2') is not None; \
-      import importlib.metadata as m; \
-      names = {d.metadata['Name'].lower() for d in m.distributions()}; \
-      assert 'opencv-python' not in names, 'GUI opencv still present'; \
-      print('opencv headless', cv2.__version__)"
-
 # Drop rapidocr, the OCR engine. Nothing here calls it: no module imports it,
 # every pipeline sets do_ocr=False, and the one way in was DOCLING_DO_OCR=true,
 # which is off by default and was never viable for this corpus anyway since
 # rapidocr ships no Hebrew model. Setting it true now raises at convert time
 # rather than silently mis-reading Hebrew.
 #
-# Scope is rapidocr only. opencv (now headless, see above) and onnxruntime
-# stay — onnxruntime is used by the Excel path, and docling-ibm-models imports cv2.
+# Scope is rapidocr only. onnxruntime stays: the Excel path uses it. OpenCV, which only
+# rapidocr requires, is left out of uv.lock (pyproject.toml); TableFormer resizes its page
+# image with app/converters/table_image_resize.py.
 #
 # To restore OCR, delete this block.
 RUN uv pip uninstall --python $VENV rapidocr rapidocr-onnxruntime 2>/dev/null; \
     $VENV -c "import importlib.util as u, docling, onnxruntime; \
       assert u.find_spec('rapidocr') is None, 'rapidocr still present'; \
-      import cv2; \
-      print('rapidocr removed; docling + onnxruntime + cv2 intact')"
+      assert u.find_spec('cv2') is None, 'OpenCV is back'; \
+      print('rapidocr removed, no OpenCV; docling + onnxruntime intact')"
 
 # Drop accelerate. CVE-2026-69112 (High) is a path traversal in its checkpoint
 # loaders, and 1.14.0 is the newest release — the advisory names no fixed

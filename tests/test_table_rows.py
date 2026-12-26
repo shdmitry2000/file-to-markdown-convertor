@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import pymupdf
 from docling_core.types.doc import BoundingBox, CoordOrigin, TableCell, TableData
 
-from app.converters.table_rows import _in_reading_order, _items, _lines, _row, _torn, repair
+from app.converters.table_rows import _in_reading_order, _items, _join_wrapped_labels, _lines, _row, _torn, repair
 
 X = [60, 160, 260, 360]  # where each column is printed
 HEAD = ["Total", "Land", "Cars", "Item"]
@@ -140,3 +140,55 @@ def test_a_heading_cell_docling_did_not_mark_is_kept():
     table.data.table_cells[1].column_header = False
     assert repair(table, _page(), 842)
     assert _rows(table) == [HEAD, *ROWS]
+
+
+def _joined_labels(labels, numbers, ys, rules=(), bold=(), more=()):
+    """The label column after _join_wrapped_labels, for lines drawn at ``ys``."""
+    page = pymupdf.open().new_page()
+    for i, (y, label, number) in enumerate(zip(ys, labels, numbers)):
+        page.insert_text((200, y), label, fontsize=9, fontname="hebo" if i in bold else "helv")
+        page.insert_text((60, y), number, fontsize=9)
+    for y in rules:
+        page.draw_line((50, y), (400, y), width=0.5)
+    words = page.get_text("words")
+    centres = [next((w[1] + w[3]) / 2 for w in words if abs(w[3] - y) < 5) for y in ys]
+    rows = _join_wrapped_labels([[n, label] for n, label in zip(numbers, labels)], centres, page, (50, 80, 420, 400), 12)
+    return [r[1] for r in rows], [r[0] for r in rows]
+
+
+def test_a_label_on_two_lines_is_one_row():
+    # Tempo: headings are bold; the numbers stand on the label's last line
+    assert _joined_labels(["Current liabilities", "Overdraft and short-term loans", "from banks", "Suppliers"],
+                          ["", "", "471,754", "286,483"], [100, 112, 124, 136], bold=[0]) == (
+        ["Current liabilities", "Overdraft and short-term loans from banks", "Suppliers"], ["", "471,754", "286,483"])
+    # Hapoalim: a rule between the rows, none inside a label
+    assert _joined_labels(["Income", "Costs of", "credit losses", "Fees", "Total"], ["1,099", "", "2,262", "1,090", "5,690"],
+                          [100, 114, 126, 140, 154], rules=[104, 130, 144])[0] == ["Income", "Costs of credit losses", "Fees", "Total"]
+
+
+def test_a_heading_is_not_joined_to_the_row_below_it():
+    apart = lambda labels, numbers, ys, **kw: _joined_labels(labels, numbers, ys, **kw)[0] == labels
+    assert apart(["Liabilities", "Suppliers"], ["", "286,483"], [100, 112], bold=[0])      # bold
+    assert apart(["Adjustments:", "Depreciation"], ["", "78,336"], [100, 112], bold=[])    # ends with ':'
+    assert apart(["Equity", "Share capital", "Total"], ["", "1,099", "5,690"], [100, 124, 136], bold=[2])  # a gap
+    assert apart(["Assets", "Cash", "Securities"], ["", "90,552", "133,277"], [100, 114, 128], rules=[104, 118])
+    assert apart(["Assets", "Cash and cash equivalents"], ["", "90,552"], [100, 112])      # nothing tells: it had room
+    assert apart(["Share capital", "Premium", "Total"], ["-", "1,364", "5,690"], [100, 112, 124], bold=[2])  # a value: '-'
+
+
+def test_a_section_title_marked_as_heading_is_a_body_row():
+    # Tempo 2025 page 76: docling marked "Equity", 20 rows down; every row above it was kept as docling's
+    table = _table([["1,215,462", "58,181", "65,507", "l Balance 2024"], *BROKEN[1:]])
+    next(c for c in table.data.table_cells if c.start_row_offset_idx == 3).column_header = True
+    assert repair(table, _page(), 842)
+    assert _rows(table) == [HEAD, *ROWS]
+
+
+def test_a_second_table_under_the_first_keeps_its_own_heading():
+    # Hapoalim Q1 2026 page 55: two dates under each other, the heading printed again for the second
+    table = _table([*ROWS, HEAD, *BROKEN])
+    for c in table.data.table_cells:
+        c.column_header = c.start_row_offset_idx in (0, 5)
+    table.prov[0].bbox.b = 240
+    assert repair(table, _page([*ROWS, HEAD, *ROWS]), 842)
+    assert _rows(table) == [HEAD, *ROWS, HEAD, *ROWS]

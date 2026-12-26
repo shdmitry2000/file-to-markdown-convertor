@@ -167,18 +167,26 @@ def _characters(items) -> Counter:
     return Counter(c for text in items for c in text if c.isalnum() or c in "%()")
 
 
+def _valued(row: list[str]) -> bool:
+    return any(numbers(c) and not _LETTER.search(c) for c in row)
+
+
+def _label_column(rows: list[list[str]]) -> int:
+    """The column with the most text beside numbers, then the most text at all."""
+    return max(range(len(rows[0])), key=lambda c: (
+        sum(_valued(r) and bool(_LETTER.search(r[c])) for r in rows), sum(bool(_LETTER.search(r[c])) for r in rows)))
+
+
 def _torn(rows: list[list[str]], ys: list[float], height: float) -> bool:
     """One row per line tears a cell that runs over several lines away from its numbers:
     a column besides the labels has lines of text of its own below the first numbers, or
     numbers stand without a label at half height of label lines (``height``: a line's)."""
-    valued = [any(numbers(c) and not _LETTER.search(c) for c in r) for r in rows]
+    valued = [_valued(r) for r in rows]
     first = valued.index(True) if True in valued else len(rows)
     rows, ys, valued = rows[first:], ys[first:], valued[first:]
     if not rows:
         return True  # a table of text: its cells run over several lines
-    # The labels: the column with the most text beside numbers, then the most text at all.
-    label = max(range(len(rows[0])), key=lambda c: (
-        sum(v and bool(_LETTER.search(r[c])) for v, r in zip(valued, rows)), sum(bool(_LETTER.search(r[c])) for r in rows)))
+    label = _label_column(rows)
     text_only = [not v and any(_LETTER.search(c) for c in r) for v, r in zip(valued, rows)]
     if any(alone and any(_LETTER.search(c) for n, c in enumerate(r) if n != label)
            for alone, r in zip(text_only, rows)):
@@ -187,9 +195,77 @@ def _torn(rows: list[list[str]], ys: list[float], height: float) -> bool:
                for i, r in enumerate(rows) for k in (i - 1, i + 1) if 0 <= k < len(rows))
 
 
+def _join_wrapped_labels(rows: list[list[str]], ys: list[float], page, area, height: float) -> list[list[str]]:
+    """Rows with a label printed on several lines made one: its first lines stand alone,
+    the numbers on the last. A section heading looks the same, so two lines are joined only
+    with no rule and no gap between them, in one typeface, the first without a ':'. Where
+    the table neither rules its rows nor has a second typeface, the next word must also not
+    have fitted on the first line. In doubt they stay two rows."""
+    label = _label_column(rows)
+    alone = [bool(_LETTER.search(r[label])) and not any(c for n, c in enumerate(r) if n != label) for r in rows]
+    if not any(alone):
+        return rows
+    x0, y0, x1, y1 = area
+    # The label column's words, right of (or left of) every number that stands by itself.
+    words = [((w[1] + w[3]) / 2, w[0], w[2], w[4]) for w in page.get_text("words")
+             if y0 <= (w[1] + w[3]) / 2 <= y1 and x0 <= (w[0] + w[2]) / 2 <= x1 and _LETTER.search(w[4])]
+    line = [sorted((a, b, t) for y, a, b, t in words if abs(y - at) <= _LINE and t in r[label].replace("(", " ").replace(")", " "))
+            for at, r in zip(ys, rows)]
+    width = [ln[-1][1] - ln[0][0] if ln else 0 for ln in line]
+    rules = [d["rect"].y0 for d in page.get_drawings() if d["rect"].height < 2 and d["rect"].width > 15]
+    faces: list[set] = [set() for _ in rows]
+    for block in page.get_text("dict")["blocks"]:
+        for ln in block.get("lines", []):
+            for span in ln["spans"]:
+                y, x = (span["bbox"][1] + span["bbox"][3]) / 2, (span["bbox"][0] + span["bbox"][2]) / 2
+                for i, at in enumerate(ys):
+                    if abs(y - at) <= _LINE and line[i] and line[i][0][0] <= x <= line[i][-1][1] and _LETTER.search(span["text"]):
+                        faces[i].add((span["font"], round(span["size"])))
+
+    def ruled(i):  # a rule between lines i and i + 1
+        return any(ys[i] < y < ys[i + 1] for y in rules)
+
+    def full(i):  # the first word of line i + 1 had no room on line i
+        if not line[i] or not line[i + 1]:
+            return False
+        word = line[i + 1][-1 if _HEBREW.search(rows[i + 1][label]) else 0]
+        return width[i] + word[1] - word[0] + 2 > max(width)
+
+    valued = [i for i in range(len(rows) - 1) if _valued(rows[i]) and _valued(rows[i + 1])]
+    told_apart = (len(valued) > 2 and all(map(ruled, valued))) or len({f for fs in faces for f in fs}) > 1
+    out, open_label = [], ""
+    for i, row in enumerate(rows):
+        row = [f"{open_label} {c}".strip() if n == label else c for n, c in enumerate(row)]
+        open_label = ""
+        if (alone[i] and i + 1 < len(rows) and _LETTER.search(rows[i + 1][label]) and not ruled(i)
+                and ys[i + 1] - ys[i] <= 1.4 * height and not rows[i][label].endswith(":")
+                and faces[i] and faces[i] == faces[i + 1] and (told_apart or full(i))
+                # not the end of the label above it, whose numbers stand on its first line
+                and not (i and _valued(rows[i - 1]) and not ruled(i - 1) and full(i - 1)
+                         and faces[i - 1] == faces[i])):
+            open_label = row[label]
+            continue
+        out.append(row)
+    return out
+
+
 def repair(table, page, page_height: float) -> bool:
     """Lay ``table`` (a docling TableItem) out again when it fails the checks; True when
     it was replaced."""
+    marked = sorted((c.start_row_offset_idx, c.start_row_offset_idx + c.row_span)
+                    for c in table.data.table_cells if c.column_header)
+    n_heads = marked[0][1] if marked else 0
+    for start, end in marked:
+        if start <= n_heads:
+            n_heads = max(n_heads, end)
+    # A heading row further down is mostly a section title, laid out again like any row. Where
+    # it is a second table's heading, the rows down to it stay as docling made them.
+    return _repair(table, page, page_height, n_heads) or (
+        bool(marked) and marked[-1][1] > n_heads and _repair(table, page, page_height, marked[-1][1]))
+
+
+def _repair(table, page, page_height: float, n_heads: int) -> bool:
+    """``repair`` with the first ``n_heads`` rows kept."""
     from docling_core.types.doc import CoordOrigin, TableCell, TableData
 
     def rect(b):
@@ -197,7 +273,6 @@ def repair(table, page, page_height: float) -> bool:
         return b.l, b.t, b.r, b.b
 
     data = table.data
-    n_heads = max((c.start_row_offset_idx + c.row_span for c in data.table_cells if c.column_header), default=0)
     # A cell of a heading row that docling did not mark is a heading too.
     heads = [c for c in data.table_cells if c.start_row_offset_idx < n_heads]
     body = [c for c in data.table_cells if c.start_row_offset_idx >= n_heads]
@@ -226,10 +301,12 @@ def repair(table, page, page_height: float) -> bool:
         return False
     printed = [w for w in page.get_text("words") if area[0] <= (w[0] + w[2]) / 2 <= area[2]
                and top <= (w[1] + w[3]) / 2 <= area[3]]
-    if _torn(rows, [y for y, _line in lines], median(w[3] - w[1] for w in printed)):
+    ys, height = [y for y, _line in lines], median(w[3] - w[1] for w in printed)
+    if _torn(rows, ys, height):
         return False
     if _characters(w[4] for w in printed) != _characters(c for row in rows for c in row):
         return False  # something of the page is lost or there twice
+    rows = _join_wrapped_labels(rows, ys, page, (area[0], top, area[2], area[3]), height)
     table.data = TableData(num_rows=n_heads + len(rows), num_cols=data.num_cols, table_cells=heads + [
         TableCell(text=text, start_row_offset_idx=n_heads + r, end_row_offset_idx=n_heads + r + 1,
                   start_col_offset_idx=c, end_col_offset_idx=c + 1)

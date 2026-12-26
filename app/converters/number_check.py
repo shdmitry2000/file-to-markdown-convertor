@@ -95,6 +95,7 @@ def not_on_page(markdown: str, reference: Counter) -> list[int]:
 _DIGIT_RUN = re.compile(r"\d(?:[\d,.]*\d)?")
 _THOUSANDS = re.compile(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?")
 _COMMENTS = re.compile(r"<!--.*?-->", re.S)
+_SMALL_LOST = 5
 
 
 def digit_groups(text: str) -> list[str]:
@@ -129,6 +130,19 @@ def lost_digit(markdown: str, runs) -> list[str]:
             if page[digits] < 0:
                 out.append(tok)
     return out
+
+
+def lost_numbers(markdown: str, runs) -> list[str]:
+    """The page's numbers that ``markdown`` does not have: a table column, a row or a line
+    the VLM left out. One number >= 1000 is enough. Smaller ones are often written another
+    way (a note number, a date), so they count from _SMALL_LOST of them."""
+    page_text, own = "\n".join(text for text, _x, _y in runs), _COMMENTS.sub("", markdown)
+
+    def small(text):
+        return Counter(d for d in digit_groups(text) if 2 <= len(d) <= 3)
+    lost = [f"{v:,}" for v in (numbers(page_text) - numbers(own)).elements()]
+    lost_small = list((small(page_text) - small(own)).elements())
+    return lost + (lost_small if len(lost_small) >= _SMALL_LOST else [])
 
 
 def not_verbatim(markdown: str, runs) -> list[str]:

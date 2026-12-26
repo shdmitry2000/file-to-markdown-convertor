@@ -2,6 +2,8 @@
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import re
+
 import pytest
 
 from app.converters.dbank import (
@@ -315,8 +317,41 @@ def test_a_number_misread_twice_is_taken_from_the_page():
     (GRID_SWAPPED.replace("1,715,080", "1,715,680"), "1,715,680"),   # another column
 ])
 def test_an_uncertain_number_stays_flagged(answer, listed):
-    out, _, _vlm = _run([_page(HEB, rawdict=GRID)], (HEB, 1), vlm_outputs=[answer, answer])
+    out, _, _vlm = _run([_page(HEB, rawdict=GRID)], (HEB, 1), vlm_outputs=[answer] * 3)
     assert listed in out and f"<!-- dbank: numbers not on the page: {listed} -->" in out
+
+
+GRID_ONE_COLUMN = "| | 2024 |\n|---|---|\n| a | 2,505,293 |\n| b | 1,715,080 |"
+
+
+@pytest.mark.parametrize("image", [False, True])
+def test_a_lost_column_fixed_by_retry(image):
+    # Tempo Q1 2024 page 26: one of three number columns came back, every number in it right
+    for lost in (1, 2):
+        out, _, vlm = _run([_page(HEB, image=image, rawdict=GRID)], (HEB, 1),
+                           vlm_outputs=[GRID_ONE_COLUMN] * lost + [GRID_OK])
+        assert vlm.transcribe_page.call_count == lost + 1
+    assert GRID_OK in out and "dbank:" not in out
+
+
+def test_a_lost_column_flagged_when_retry_fails():
+    out, _, vlm = _run([_page(HEB, rawdict=GRID)], (HEB, 1), vlm_outputs=[GRID_ONE_COLUMN] * 3)
+    assert vlm.transcribe_page.call_count == 3
+    assert "<!-- dbank: numbers of the page missing here: 1,994,001; 1,375,592 -->" in out
+
+
+def test_a_lost_column_is_worse_than_one_wrong_number():
+    wrong = GRID_OK.replace("1,715,080", "9,999,080")
+    out, _, _vlm = _run([_page(HEB, rawdict=GRID)], (HEB, 1), vlm_outputs=[GRID_ONE_COLUMN, wrong])
+    assert wrong in out and "numbers not on the page: 9,999,080" in out and "missing here" not in out
+
+
+def test_lost_numbers():
+    from app.converters.number_check import lost_numbers
+    runs = [(t, 0, 0) for t in "2024 91,394 91,394 12 34 56 78 90".split()]
+    assert lost_numbers("91,394 and 91,394, 2024", runs) == ["12", "34", "56", "78", "90"]
+    assert lost_numbers("91,394 91,394 12", runs) == []            # four small numbers
+    assert lost_numbers("91,394 12 <!-- 91,394 -->", runs) == ["91,394"]
 
 
 def test_wrong_number_on_a_picture_page_fixed_by_retry():
@@ -329,8 +364,9 @@ def test_wrong_number_on_a_picture_page_fixed_by_retry():
 
 def test_numbers_in_a_figure_description_are_not_checked():
     out, _, vlm = _run([_page(HEB, image=True, rawdict=TABLE)], (HEB, 0),
-                       vlm_outputs=["| 91,394 |\n\n![chart: sales [NIS]\n2,345 and 6,789](image)"])
-    assert vlm.transcribe_page.call_count == 1 and "dbank:" not in out
+                       vlm_outputs=["| 91,394 |\n\n![chart: sales [NIS]\n2,345 and 6,789](image)"] * 3)
+    # only the page's own missing number is reported
+    assert re.findall("<!-- dbank:.*", out) == ["<!-- dbank: numbers of the page missing here: 1,536,691 -->"]
 
 
 def test_numbers_inside_a_letterhead_image_are_not_flagged():

@@ -36,7 +36,6 @@ configure_litellm_logging()
 
 # Import all converters so their @register_converter decorators run
 import app.converters.pymupdf      # noqa: F401
-import app.converters.markitdown   # noqa: F401
 import app.converters.vlm          # noqa: F401
 import app.converters.dbank        # noqa: F401
 import app.converters.docling      # noqa: F401
@@ -1234,11 +1233,6 @@ async def get_capabilities():
               "name": "pymupdf",
               "label": "PyMuPDF",
               "description": "Fast, lightweight. Best for standard digital PDFs with selectable text."
-            },
-            {
-              "name": "markitdown",
-              "label": "MarkItDown",
-              "description": "Microsoft MarkItDown. Simple and reliable for standard PDFs."
             },
             {
               "name": "vlm",

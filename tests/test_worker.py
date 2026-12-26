@@ -254,7 +254,7 @@ def test_same_stem_and_same_file_other_converter_never_share_an_output(sample_pd
     pdf.write_bytes(sample_pdf.read_bytes())
     docx.write_bytes(b"PK docx bytes")
 
-    ids = {_output_identity(str(pdf), "docling")[1], _output_identity(str(docx), "markitdown")[1],
+    ids = {_output_identity(str(pdf), "docling")[1], _output_identity(str(docx), "docling")[1],
            _output_identity(str(pdf), "pymupdf")[1]}
     assert len(ids) == 3
     assert _output_identity(str(pdf), "docling") == _output_identity(str(pdf), "docling")

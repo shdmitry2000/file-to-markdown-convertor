@@ -1,7 +1,7 @@
 # Timeout Mechanism Tests
 
 Tests for the multiprocessing timeout wrapper in `app/workers/worker.py` that
-protects all converter types (docling, pymupdf, markitdown, marker, vlm) from
+protects all converter types (docling, pymupdf, marker, vlm) from
 runaway conversions.
 
 ## Files

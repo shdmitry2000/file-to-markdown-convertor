@@ -197,7 +197,7 @@ def test_cold_job_over_the_guard_is_stopped(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("converter, stops", [("vlm", True), ("slides", True), ("pymupdf", True),
-                                               ("excel", False), ("markitdown", False)])
+                                               ("excel", False), ("diagram", False)])
 def test_heavy_subprocess_converters_unload_the_warm_children(monkeypatch, tmp_path, converter, stops):
     pdf = tmp_path / "a.pdf"
     pdf.write_bytes(b"%PDF-1.4")

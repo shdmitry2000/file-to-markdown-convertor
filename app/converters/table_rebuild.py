@@ -91,9 +91,15 @@ def as_json(doc) -> list[list[dict]]:
 def docling_markdown(document, source) -> str:
     """The document's markdown, every table cell of a PDF re-read from the PDF first.
     docling's own Hebrew cell text has mirrored words and reversed digit groups: on the
-    bench 319 wrong numbers on 20 table pages, 6 after the rebuild. Cells docling did not
+    bench 319 wrong numbers on 20 table pages, 6 after the rebuild. A table whose rows
+    docling drew wrong is laid out again from the page (table_rows). Cells docling did not
     structure (TableFormer off) carry no boxes and are left as they are."""
     if getattr(document, "tables", None) and str(source).lower().endswith(".pdf"):
+        from .table_rows import repair
         with pymupdf.open(str(source)) as pdf:
             rebuild(document, pdf)
+            for table in document.tables:
+                if table.prov:
+                    page_no = table.prov[0].page_no
+                    repair(table, pdf[page_no - 1], document.pages[page_no].size.height)
     return document.export_to_markdown()

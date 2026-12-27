@@ -8,9 +8,14 @@ generation.py. Everything else is a constant here (1.4.8.5 removed the rest).
 
 from __future__ import annotations
 
+import logging
 import os
+from urllib.parse import urlsplit
 
 from shared.utils.tls import httpx_verify
+
+logger = logging.getLogger(__name__)
+_refused: set[tuple[str, str]] = set()   # addresses already warned about
 
 def default_gemini_model_id() -> str:
     """The model name of LLM_TYPE (the ``/<model>`` part of the configured spec).
@@ -34,12 +39,29 @@ def raw_connector_root_from_env(base_url: str, connector_id: str) -> str:
     return f"{base_url.rstrip('/')}/api/connectors/{connector_id}"
 
 
-def api_connect_headers() -> dict[str, str]:
-    """The IBM API Connect headers, one pair for the whole system, sent on every proxy
-    call whatever its connector or address; empty when not configured."""
+def api_connect_headers(base_url: str) -> dict[str, str]:
+    """The IBM API Connect headers for a proxy call to ``base_url``; empty when not configured.
+
+    They are the platform's credentials, so only the platform's own proxy addresses and
+    those listed in PROXY_IBM_ALLOWED_URLS get them: a space may name any base URL.
+    """
+    def _origin(url: str) -> tuple[str, str]:
+        parts = urlsplit(url.strip())
+        return parts.scheme.lower(), parts.netloc.lower()
+
     pair = {"x-ibm-client-id": _env(ENV_PROXY_IBM_CLIENT_ID),
             "x-ibm-client-secret": _env(ENV_PROXY_IBM_CLIENT_SECRET)}
-    return {name: value for name, value in pair.items() if value}
+    pair = {name: value for name, value in pair.items() if value}
+    allowed = [_env(ENV_PROXY_BASE_URL), _env("SPACE_LAB_PROXY_BASE_URL"),
+               *_env(ENV_PROXY_IBM_ALLOWED_URLS).split(",")]
+    origin = _origin(base_url)
+    if pair and origin not in [_origin(url) for url in allowed if url.strip()]:
+        if origin not in _refused:
+            _refused.add(origin)
+            logger.warning("The API Connect headers are not sent to %s://%s: to allow it, add it to %s",
+                           origin[0], origin[1].rpartition("@")[2], ENV_PROXY_IBM_ALLOWED_URLS)
+        return {}
+    return pair
 
 
 def gcp_project_id_for_vertex_proxy() -> str | None:
@@ -136,6 +158,7 @@ ENV_PROXY_AUTH_TOKEN = "PROXY_AUTH_TOKEN"
 # Only where the proxy is behind IBM API Connect (api_connect_headers).
 ENV_PROXY_IBM_CLIENT_ID = "PROXY_IBM_CLIENT_ID"
 ENV_PROXY_IBM_CLIENT_SECRET = "PROXY_IBM_CLIENT_SECRET"
+ENV_PROXY_IBM_ALLOWED_URLS = "PROXY_IBM_ALLOWED_URLS"
 
 ENV_GOOGLE_CLOUD_PROJECT_ID = "GOOGLE_CLOUD_PROJECT_ID"
 ENV_GOOGLE_CLOUD_PROJECT = "GOOGLE_CLOUD_PROJECT"

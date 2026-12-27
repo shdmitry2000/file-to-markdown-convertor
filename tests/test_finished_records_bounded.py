@@ -1,8 +1,7 @@
-"""The API's in-memory conversion and chunk records are bounded.
+"""The API's in-memory conversion and layout records are bounded.
 
-conversion_status_db / conversion_details_db got one entry per conversion and
-chunk_results_db the full chunk list per chunk task, and none was ever removed — a
-pod's memory grew with every file it had converted.
+conversion_status_db / conversion_details_db got one entry per conversion, and none was
+ever removed — a pod's memory grew with every file it had converted.
 """
 
 import pytest
@@ -19,7 +18,7 @@ def main(monkeypatch):
 
     saved = {name: dict(getattr(m, name)) for name in (
         "conversion_status_db", "conversion_details_db", "latest_conversion_by_name",
-        "chunk_status_db", "chunk_results_db")}
+        "layout_status_db", "layout_results_db")}
     for name in saved:
         getattr(m, name).clear()
     yield m
@@ -55,12 +54,12 @@ def test_a_status_update_does_not_make_a_conversion_young_again(main, monkeypatc
     assert list(main.conversion_status_db) == ["new"]
 
 
-def test_chunk_results_are_bounded(main, monkeypatch):
-    monkeypatch.setattr(main, "_MAX_FINISHED_CHUNKS", 1)
+def test_layouts_are_bounded(main, monkeypatch):
+    monkeypatch.setattr(main, "_MAX_FINISHED_LAYOUTS", 1)
     for i in range(3):
-        main.chunk_status_db[f"k{i}"] = "completed"
-        main.chunk_results_db[f"k{i}"] = {"chunks": ["x" * 100]}
+        main.layout_status_db[f"k{i}"] = "completed"
+        main.layout_results_db[f"k{i}"] = {"layout": ["x" * 100]}
 
     main._prune_finished_records()
 
-    assert list(main.chunk_results_db) == ["k2"]
+    assert list(main.layout_results_db) == ["k2"]

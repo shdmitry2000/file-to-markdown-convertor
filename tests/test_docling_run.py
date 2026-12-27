@@ -46,6 +46,19 @@ def test_a_pdf_converts_in_page_batches_and_keeps_every_page(converter, monkeypa
     assert "not verified" not in md
 
 
+def test_every_page_with_text_starts_with_its_own_number(converter, monkeypatch):
+    monkeypatch.setenv("DOCLING_BATCH_PAGES", "2")
+    path = _pdf(["First page alpha 1111", "", "Third page gamma 3333"])
+    md, *_ = docling_run.convert(converter, path)
+    assert md == ("<!-- page 1 -->\n\nFirst page alpha 1111\n\n"
+                  "<!-- page 3 -->\n\nThird page gamma 3333")
+
+
+def test_a_pdf_without_text_stays_empty(converter):
+    """The worker reads an empty answer again with the VLM; a mark must not hide it."""
+    assert docling_run.convert(converter, _pdf(["", ""]))[0] == ""
+
+
 def test_a_number_the_page_does_not_have_is_marked(converter):
     path = _pdf(["The law of 2014 applies here, in full and as amended."])
     with patch("app.converters.docling_run.not_verbatim", return_value=["201"]):

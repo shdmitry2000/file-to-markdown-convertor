@@ -165,15 +165,6 @@ class _CapabilityRegistry:
             ],
         }
 
-    def get_chunker_capabilities(self) -> Dict[str, Any]:
-        """Return chunker capabilities served at /chunk/capabilities."""
-        return {
-            "chunkers": [
-                {"name": c.name, "label": c.label, "description": c.description}
-                for c in self._chunkers.values()
-            ],
-        }
-
 
 # Module-level singleton — import this everywhere.
 registry = _CapabilityRegistry()

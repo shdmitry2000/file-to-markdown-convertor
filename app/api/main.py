@@ -30,7 +30,7 @@ from app.cancellation import sweep as sweep_cancel_markers
 from app.config import configure_litellm_logging, get_converted_files_dir, get_settings
 from app.format_routes import converter_for
 from app.registry import registry
-from app.dispatch import Dispatcher, task_id
+from app.dispatch import Dispatcher
 from app.zmq_keepalive import apply_keepalive
 configure_litellm_logging()
 
@@ -39,9 +39,6 @@ import app.converters.pymupdf      # noqa: F401
 import app.converters.vlm          # noqa: F401
 import app.converters.dbank        # noqa: F401
 import app.converters.docling      # noqa: F401
-
-# Import chunkers so their @register_chunker decorators run
-import app.chunkers                # noqa: F401
 
 # Load settings
 settings = get_settings()
@@ -204,7 +201,7 @@ else:
 # are left out: callers poll every couple of seconds, and the "log" backend writes a
 # line per traced request. Read by the instrumentation when it is imported.
 os.environ.setdefault("OTEL_PYTHON_FASTAPI_EXCLUDED_URLS",
-                      "/health/,/convert/[^/]+$,/layout/[^/]+$,/chunk-status/")
+                      "/health/,/convert/[^/]+$,/layout/[^/]+$")
 from shared.utils.telemetry import init_telemetry, instrument_app, register_telemetry_health
 init_telemetry("markdown-api")
 instrument_app(app)
@@ -244,10 +241,6 @@ _ABANDONED_SECONDS = float(os.getenv("CONVERSION_ABANDONED_SECONDS", "900"))
 _output_readers: Dict[str, int] = {}
 last_completion_timestamp = time.time()  # Track last successful conversion
 
-# In-memory database for chunking tasks
-chunk_status_db: Dict[str, str] = {}
-chunk_results_db: Dict[str, Dict] = {}  # Stores chunk results
-
 # Inspect layout overlay tasks: one page of an original each (POST /layout).
 layout_status_db: Dict[str, str] = {}
 layout_results_db: Dict[str, Dict] = {}
@@ -270,10 +263,7 @@ def _fail_task(task: dict, error: str) -> None:
     """The dispatcher gave up on *task*: report it exactly as a worker failure."""
     # retryable: the service lost the task, the document did nothing wrong. The
     # caller must not dead-letter the file for it.
-    if task.get("type") == "chunk":
-        _apply_result({"type": "chunk", "chunk_id": task.get("chunk_id"),
-                       "status": "failed", "error": error, "retryable": True})
-    elif task.get("type") == "layout":
+    if task.get("type") == "layout":
         _apply_result({"type": "layout", "layout_id": task.get("layout_id"),
                        "status": "failed", "error": error})
     else:
@@ -351,21 +341,6 @@ def _apply_result(result: dict) -> None:
             # Merged: the request recorded file_key and page (the gateway checks the space).
             layout_results_db[layout_id] = {**layout_results_db.get(layout_id, {}), **result}
             dispatcher.note_done(layout_id)
-        return
-
-    if result_type == "chunk":
-        # Handle chunking results
-        chunk_id = result.get("chunk_id")
-        status = result.get("status")
-        if isinstance(chunk_id, str) and isinstance(status, str):
-            logger.info(f"Received chunk status update for {chunk_id}: {status}")
-            chunk_status_db[chunk_id] = status
-            chunk_results_db[chunk_id] = result
-            dispatcher.note_progress(chunk_id)
-
-            if status in ["completed", "success", "failed", "error"]:
-                last_completion_timestamp = time.time()
-                dispatcher.note_done(chunk_id)
         return
 
     # Handle conversion results (existing logic)
@@ -831,11 +806,11 @@ def _release_output(conversion_id: Optional[str]) -> None:
     _unlink_quietly(path)
 
 
-# Finished conversions (and chunk results) kept for status polls and by-name lookups,
-# oldest dropped first. These maps only ever grew: one entry per conversion and the
-# full chunk list per chunk task, for the life of the pod.
+# Finished conversions (and layouts) kept for status polls and by-name lookups,
+# oldest dropped first. These maps only ever grew: one entry per conversion, for the
+# life of the pod.
 _MAX_FINISHED_CONVERSIONS = 5000
-_MAX_FINISHED_CHUNKS = 200
+_MAX_FINISHED_LAYOUTS = 200
 _FINISHED = ("completed", "success", "failed", "error", "cancelled")
 
 
@@ -857,8 +832,7 @@ def _prune_finished_records() -> None:
     if dropped:
         for name in [n for n, cid in latest_conversion_by_name.items() if cid in dropped]:
             del latest_conversion_by_name[name]
-    _drop_oldest_finished(chunk_status_db, _MAX_FINISHED_CHUNKS, chunk_results_db)
-    _drop_oldest_finished(layout_status_db, _MAX_FINISHED_CHUNKS, layout_results_db)
+    _drop_oldest_finished(layout_status_db, _MAX_FINISHED_LAYOUTS, layout_results_db)
 
 
 def _prune_converted_outputs() -> None:
@@ -1239,203 +1213,6 @@ async def get_capabilities():
         GET http://localhost:8000/capabilities
     """
     return registry.get_capabilities()
-
-
-# ==================== CHUNK ENDPOINTS ====================
-
-
-class ChunkRequest(BaseModel):
-    """Body for POST /chunk.
-
-    Either `markdown` (text) is provided directly, or the caller uploads a file
-    in a future variant. For now JSON-only with `markdown` field is supported.
-    """
-    markdown: str
-    chunker: str = "docling_hybrid"
-    params: Dict = {}
-
-
-class ChunkResponse(BaseModel):
-    chunks: list
-
-
-class ChunkAsyncRequest(BaseModel):
-    """Body for POST /chunk-async (async PDF chunking via ZeroMQ)."""
-    chunk_id: str
-    file_path: str
-    chunker: str = "docling_hybrid"
-    params: Dict = {}
-
-
-class ChunkStatusResponse(BaseModel):
-    """Response for GET /chunk-status/{chunk_id}."""
-    chunk_id: str
-    status: str  # pending, processing, completed, failed
-    chunks: list = []
-    error: str = ""
-
-
-@app.get("/chunk/capabilities")
-async def chunk_capabilities():
-    """List registered chunkers.
-
-    Response example::
-
-        {
-          "chunkers": [
-            {"name": "docling_hybrid",
-             "label": "Docling HybridChunker",
-             "description": "Context-aware token-aware chunking..."}
-          ]
-        }
-    """
-    return registry.get_chunker_capabilities()
-
-
-@app.post("/chunk", response_model=ChunkResponse)
-async def chunk(request: ChunkRequest):
-    """Run a registered chunker over a markdown string.
-
-    Synchronous (chunking is fast vs PDF conversion; no ZeroMQ worker dispatch
-    needed). For Docling HybridChunker: markdown → DoclingDocument →
-    HybridChunker → list of chunks with heading_path + token_count + page.
-
-    Body::
-
-        {
-          "markdown": "# Title\\n\\nBody text...",
-          "chunker": "docling_hybrid",
-          "params": {"max_tokens": 512, "merge_peers": true}
-        }
-
-    Response::
-
-        {
-          "chunks": [
-            {
-              "text": "...",
-              "heading_path": ["Title", "Subsection"],
-              "token_count": 487,
-              "page": 3,
-              "contextualized_text": "Title > Subsection\\n...",
-            },
-            ...
-          ]
-        }
-    """
-    chunker_impl = registry.get_chunker(request.chunker)
-    if chunker_impl is None:
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                f"Unknown chunker {request.chunker!r}. "
-                f"Available: see GET /chunk/capabilities"
-            ),
-        )
-    if not request.markdown:
-        return {"chunks": []}
-    try:
-        chunks = await asyncio.to_thread(chunker_impl.chunk, request.markdown, request.params)
-    except RuntimeError as exc:
-        # Dependency error (e.g. docling not installed).
-        raise HTTPException(status_code=503, detail=str(exc))
-    except Exception as exc:
-        logger.exception("Chunker %s failed", request.chunker)
-        raise HTTPException(status_code=500, detail=f"Chunker failed: {exc}")
-    return {"chunks": chunks}
-
-
-@app.post("/chunk-async")
-async def submit_chunk_task(request: ChunkAsyncRequest):
-    """Submit async chunking task to ZeroMQ workers.
-    
-    This endpoint is for PDF → chunks flow (no markdown intermediary).
-    The worker processes PDF directly via Docling HybridChunker.
-    
-    Body::
-    
-        {
-          "chunk_id": "unique-id",
-          "file_path": "/path/to/document.pdf",
-          "chunker": "docling_hybrid",
-          "params": {"max_tokens": 512, "merge_peers": true}
-        }
-    
-    Response::
-    
-        {
-          "chunk_id": "unique-id",
-          "status": "pending"
-        }
-    
-    Poll GET /chunk-status/{chunk_id} for results.
-    """
-    task = {
-        "type": "chunk",
-        "chunk_id": request.chunk_id,
-        "file_path": request.file_path,
-        "chunker": request.chunker,
-        "params": request.params
-    }
-    
-    try:
-        enqueue_task(task)
-    except WorkerUnavailable:
-        raise _no_worker_error()
-    _prune_finished_records()
-    chunk_status_db[request.chunk_id] = "pending"
-    
-    logger.info(f"Submitted chunk task {request.chunk_id} for {request.file_path}")
-    return {"chunk_id": request.chunk_id, "status": "pending"}
-
-
-@app.get("/chunk-status/{chunk_id}", response_model=ChunkStatusResponse)
-async def get_chunk_status(chunk_id: str):
-    """Poll chunking task status.
-    
-    Response statuses:
-    - pending: Task queued
-    - processing: Worker is chunking
-    - completed: Chunks ready (includes chunks array)
-    - failed: Error occurred (includes error message)
-    
-    Response::
-    
-        {
-          "chunk_id": "unique-id",
-          "status": "completed",
-          "chunks": [
-            {
-              "text": "...",
-              "index": 0,
-              "metadata": {
-                "heading_path": ["Title"],
-                "page": 1,
-                "token_count": 487
-              },
-              "contextualized_text": "Title\\n..."
-            },
-            ...
-          ]
-        }
-    """
-    if chunk_id not in chunk_status_db:
-        raise HTTPException(status_code=404, detail="Chunk ID not found")
-    
-    status = chunk_status_db[chunk_id]
-    response = {"chunk_id": chunk_id, "status": status, "chunks": [], "error": ""}
-    
-    if status == "completed":
-        result = chunk_results_db.get(chunk_id, {})
-        response["chunks"] = result.get("chunks", [])
-    elif status == "failed":
-        result = chunk_results_db.get(chunk_id, {})
-        response["error"] = result.get("error", "Unknown error")
-    
-    return response
-
-
-# ==================== END CHUNK ENDPOINTS ====================
 
 
 def _models_status() -> dict:

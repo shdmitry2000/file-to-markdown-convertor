@@ -199,11 +199,9 @@ class VertexProxyClient:
         root = self._connector_root_url(base_url, connector_id)
         return f"{root}/{config.vertex_proxy_studio_path(self._embedding_model, 'predict')}"
 
-    def _build_headers(
-        self, auth_token: str | None = None, base_url: str | None = None
-    ) -> dict[str, str]:
+    def _build_headers(self, auth_token: str | None = None) -> dict[str, str]:
         return {
-            **config.api_connect_headers(base_url if base_url is not None else self._base_url),
+            **config.api_connect_headers(),
             "Content-Type": "application/json",
             "Authorization": f"Bearer {auth_token if auth_token is not None else self._auth_token}",
         }
@@ -286,7 +284,7 @@ class VertexProxyClient:
             body["systemInstruction"] = {"parts": [{"text": system}]}
         async with httpx.AsyncClient(verify=config.tls_verify(), timeout=_generation.request_timeout()) as client:
             response = await client.post(f"{self._cache_root(creds)}/cachedContents",
-                                         json=body, headers=self._build_headers(creds.auth_token, creds.base_url))
+                                         json=body, headers=self._build_headers(creds.auth_token))
         name = (response.json() or {}).get("name") if response.is_success else None
         return response.status_code, response.text, name
 
@@ -298,7 +296,7 @@ class VertexProxyClient:
         url = f"{self._cache_root(creds)}/{name}?updateMask=ttl"
         async with httpx.AsyncClient(verify=config.tls_verify(), timeout=_generation.request_timeout()) as client:
             response = await client.patch(url, json={"ttl": f"{ttl_seconds}s"},
-                                          headers=self._build_headers(creds.auth_token, creds.base_url))
+                                          headers=self._build_headers(creds.auth_token))
         _raise_for_status_with_detail(response, url, "cache extend")
 
     async def delete_cache(self, name: str) -> None:
@@ -307,7 +305,7 @@ class VertexProxyClient:
         creds = await self._resolve_creds()
         url = f"{self._cache_root(creds)}/{name}"
         async with httpx.AsyncClient(verify=config.tls_verify(), timeout=_generation.request_timeout()) as client:
-            response = await client.delete(url, headers=self._build_headers(creds.auth_token, creds.base_url))
+            response = await client.delete(url, headers=self._build_headers(creds.auth_token))
         _raise_for_status_with_detail(response, url, "cache delete")
 
     @resilient
@@ -330,7 +328,7 @@ class VertexProxyClient:
 
         creds = await self._resolve_creds()
         url = self._build_api_url(creds.base_url, creds.connector_id)
-        headers = self._build_headers(creds.auth_token, creds.base_url)
+        headers = self._build_headers(creds.auth_token)
         payload = self._build_payload(prompt, system, generation=generation, cached=cached)
 
         async with httpx.AsyncClient(verify=config.tls_verify(), timeout=_generation.request_timeout_for(generation)) as client:
@@ -365,7 +363,7 @@ class VertexProxyClient:
 
         creds = await self._resolve_creds()
         url = self._build_api_url(creds.base_url, creds.connector_id)
-        headers = self._build_headers(creds.auth_token, creds.base_url)
+        headers = self._build_headers(creds.auth_token)
         payload = self._build_payload(
             prompt,
             system,
@@ -429,7 +427,7 @@ class VertexProxyClient:
         # that opened it, failed on the next one (then silently used the global creds).
         creds = run_async(self._resolve_creds())
         url = self._build_api_url(creds.base_url, creds.connector_id)
-        headers = self._build_headers(creds.auth_token, creds.base_url)
+        headers = self._build_headers(creds.auth_token)
         payload = self._build_payload(
             prompt, system,
             generation=GenerationParams(temperature=temperature, max_tokens=max_tokens),
@@ -480,7 +478,7 @@ class VertexProxyClient:
     ) -> list[list[float]]:
         c = creds
         url = self._build_embedding_url(c.base_url, c.connector_id)
-        headers = self._build_headers(c.auth_token, c.base_url)
+        headers = self._build_headers(c.auth_token)
         data = await self._post_embedding(
             http, url, {"instances": [{"content": s} for s in inputs]}, headers)
         try:
@@ -544,7 +542,7 @@ class VertexProxyClient:
         root = self._connector_root_url(creds.base_url, creds.connector_id)
         url = f"{root}/{config.vertex_proxy_studio_path(self._model, 'streamGenerateContent')}?alt=sse"
 
-        headers = self._build_headers(creds.auth_token, creds.base_url)
+        headers = self._build_headers(creds.auth_token)
         payload = self._build_payload(prompt, system, generation=generation)
         
         async with httpx.AsyncClient(verify=config.tls_verify(), timeout=_generation.request_timeout_for(generation)) as client:

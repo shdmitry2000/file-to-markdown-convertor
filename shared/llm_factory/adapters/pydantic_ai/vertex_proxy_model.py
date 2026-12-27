@@ -174,7 +174,7 @@ class VertexProxyModel(Model):
         logger.debug(f"API URL: {self._api_url}")
 
         self._http_client = httpx.AsyncClient(
-            headers={**config.api_connect_headers(self._base_url),
+            headers={**config.api_connect_headers(),
                      "Authorization": f"Bearer {self._auth_token}"},
             timeout=timeout if timeout is not None else generation.request_timeout(),
             verify=config.tls_verify(),

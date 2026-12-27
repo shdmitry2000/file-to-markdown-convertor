@@ -18,7 +18,8 @@ The old /health and /health/detailed were removed in 1.7.7: probe /health/live a
 
 A check is ``async () -> bool``. Raising ``NotReady(code)`` (or any exception) also means
 not ready; ``codes`` on /health/ready then names the failure CATEGORY (auth_failed,
-unreachable, ...), never a host or a message — the answer is public.
+unreachable, ...), never a host or a message — the answer is public. The log gets the
+error itself, one line when a check starts failing, fails for another reason, or passes again.
 """
 
 from __future__ import annotations
@@ -135,30 +136,52 @@ class SharedResult:
 
 
 class NotReady(Exception):
-    """A check's way to say not ready with a failure category."""
+    """A check's way to say not ready with a failure category. ``detail`` goes to the log only."""
 
-    def __init__(self, code: str):
-        super().__init__(code)
+    def __init__(self, code: str, detail: Optional[str] = None):
+        super().__init__(detail or code)
         self.code = code
+
+
+#: The checks failing now and their code, so that each change is logged once, not every probe.
+_failing: dict[str, str] = {}
+
+
+def _log_change(name: str, code: Optional[str], exc: Optional[BaseException]) -> None:
+    previous = _failing.get(name)
+    if code == previous:
+        return
+    if code is None:
+        del _failing[name]
+        logger.warning("health check %s passes again (was: %s)", name, previous)
+        return
+    _failing[name] = code
+    logger.warning("health check %s FAILED: %s%s", name, code,
+                   f" ({type(exc).__name__}: {exc})" if exc is not None else "")
 
 
 async def evaluate(checks: dict[str, Check]) -> tuple[bool, dict[str, bool], dict[str, str]]:
     """Run every check in parallel, each bounded by PROBE_TIMEOUT_SECONDS.
     Returns (all ok, {name: ok}, {name: failure category} for the failed ones)."""
 
-    async def run(check: Check) -> Optional[str]:
+    async def run(name: str, check: Check) -> Optional[str]:
+        code, error = await attempt(check)
+        _log_change(name, code, error)
+        return code
+
+    async def attempt(check: Check) -> tuple[Optional[str], Optional[BaseException]]:
         try:
-            return None if await asyncio.wait_for(check(), timeouts.probe()) else "failed"
+            return (None if await asyncio.wait_for(check(), timeouts.probe()) else "failed"), None
         except NotReady as exc:
-            return exc.code
+            return exc.code, exc
         except (asyncio.TimeoutError, TimeoutError) as exc:
             if check is database:   # the timeout cancels database(), so it cannot note the outage itself
                 _note_database(False, "timeout")
-            return failure_code(exc)
+            return failure_code(exc), exc
         except Exception as exc:  # noqa: BLE001 — a failing check is "not ready", never a 500
-            return failure_code(exc)
+            return failure_code(exc), exc
 
-    failed = dict(zip(checks, await asyncio.gather(*(run(c) for c in checks.values()))))
+    failed = dict(zip(checks, await asyncio.gather(*(run(n, c) for n, c in checks.items()))))
     results = {name: code is None for name, code in failed.items()}
     return all(results.values()), results, {n: c for n, c in failed.items() if c}
 
@@ -216,7 +239,10 @@ async def project_data() -> bool:
     """The project-data volume is writable (an unset PROJECTS_BASE_PATH counts as fine)."""
     from shared.config_report import project_data_probe
 
-    return (await asyncio.to_thread(project_data_probe))[0] != "unhealthy"  # a hung mount must not stall the loop
+    status, message = await asyncio.to_thread(project_data_probe)  # a hung mount must not stall the loop
+    if status == "unhealthy":
+        raise NotReady("failed", message)
+    return True
 
 
 _database_ok: Optional[bool] = None
@@ -243,7 +269,7 @@ async def _database() -> None:
         if st["state"] == "ok":
             return
         if st["state"] == "down":
-            raise NotReady(st["code"] or "error")
+            raise NotReady(st["code"] or "error", st["ora"])
         # "probe": the gate has not passed, or traffic failed since: one real query decides.
     from shared.db.preflight import connectivity
 

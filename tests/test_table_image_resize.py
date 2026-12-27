@@ -56,3 +56,20 @@ assert reference.CV2_INSTALLED is False
 """
     r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=150)
     assert r.returncode == 0, r.stderr[-1500:]
+
+
+def test_the_docling_hybrid_chunker_reads_a_pdf_without_opencv(tmp_path):
+    """It builds its own docling converter; its own process, so no other test has loaded
+    TableFormer for it."""
+    code = f"""
+import pymupdf
+page = pymupdf.open().new_page()
+page.insert_text((72, 72), 'Quarterly income by branch')
+page.parent.save({str(tmp_path / "a.pdf")!r})
+from app.chunkers.docling_hybrid import DoclingHybridChunkerImpl
+chunks = DoclingHybridChunkerImpl().chunk({str(tmp_path / "a.pdf")!r}, {{
+    "max_tokens": 200, "tokenizer": "minishlab/potion-multilingual-128M"}})
+assert "Quarterly income" in chunks[0]["text"], chunks
+"""
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=150)
+    assert r.returncode == 0, r.stderr[-1500:]

@@ -162,12 +162,9 @@ RUN $VENV -c "import shutil; \
       shutil.rmtree('/opt/docling-models/docling-project--docling-layout-heron-onnx')" \
  && DOCLING_ARTIFACTS_PATH=/opt/docling-models HF_HUB_OFFLINE=1 $VENV -c "\
 import pymupdf; \
-from docling.datamodel.base_models import InputFormat; \
-from docling.datamodel.pipeline_options import PdfPipelineOptions; \
-from docling.document_converter import DocumentConverter, PdfFormatOption; \
+from app.converters.docling_options import pdf_converter; \
 d = pymupdf.open(); d.new_page().insert_text((72, 72), 'layout check'); d.save('/tmp/check.pdf'); \
-o = PdfPipelineOptions(do_ocr=False); \
-c = DocumentConverter(format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=o)}); \
+c = pdf_converter(do_ocr=False, do_table_structure=True); \
 assert 'layout check' in c.convert('/tmp/check.pdf').document.export_to_markdown(); \
 print('ONNX layout copy removed; docling converts a page offline'); \
 "

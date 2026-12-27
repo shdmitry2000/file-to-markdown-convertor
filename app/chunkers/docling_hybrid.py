@@ -127,6 +127,8 @@ class DoclingHybridChunkerImpl(Chunker):
         from docling.datamodel.pipeline_options import PdfPipelineOptions
         from docling.document_converter import PdfFormatOption
 
+        from app.converters.table_image_resize import install
+        install()  # TableFormer without OpenCV
         pdf_opts = PdfPipelineOptions()
         pdf_opts.do_ocr = os.getenv("DOCLING_DO_OCR", "false").lower() in ("true", "1", "yes")
         converter = DocumentConverter(

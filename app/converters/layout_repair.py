@@ -113,6 +113,12 @@ def _cut_rows(doc, pdf) -> None:
                           bbox=BoundingBox(l=r.x0, t=r.y0, r=r.x1, b=r.y1, coord_origin=CoordOrigin.TOPLEFT))
                 for c, r in sorted(cells.items())]
             table.data.num_rows = row + 1
+            # The table's box takes the row in: table_rows lays a table out again from its box.
+            old, height = table.prov[0].bbox, doc.pages[page_no].size.height
+            grown = old.to_top_left_origin(height)
+            grown.b = max(r.y1 for r in cells.values())
+            table.prov[0].bbox = (grown if old.coord_origin == CoordOrigin.TOPLEFT
+                                  else grown.to_bottom_left_origin(height))
             doc.delete_items(node_items=[item])
             break
 

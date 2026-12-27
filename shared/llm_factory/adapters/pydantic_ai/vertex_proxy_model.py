@@ -156,6 +156,10 @@ class VertexProxyModel(Model):
     the Raw Connector proxy that uses Vertex AI format endpoints.
     """
 
+    #: The proxy may hold a streamed reply, headers too, until it is complete (seen on the
+    #: sandbox proxy), so RetryingModel must not take a slow first piece for a stall.
+    buffers_stream = True
+
     def __init__(
         self,
         base_url: str,

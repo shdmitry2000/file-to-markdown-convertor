@@ -54,6 +54,9 @@ override-dependencies = [
     # GHSA-6m5v-9gmr-5665 (fix 17.4): docling 2.142 and google-genai cap websockets<17;
     # only their service clients use it, the converter does not.
     "websockets>=17.4",
+    # Not installed: only rapidocr (OCR, off here and removed from the image) requires it.
+    # TableFormer's image resize is app/converters/table_image_resize.py.
+    "opencv-python; python_version < '3'",
 ]
 constraint-dependencies = [
     # PyYAML CVE-2026-142207 (Medium), fixed in 6.0.5.
@@ -87,11 +90,6 @@ constraint-dependencies = [
     # marko (via docling, .md input): 20 repository advisories published 2026-12-07
     # (GHSA-42qf-prr9-84g8 hang, GHSA-qxfh-654q-vg35 exponential footnotes, ...), fixed in 2.2.6.
     "marko>=2.2.6",
-    # The Dockerfile swaps in opencv-python-headless at this exact version. Xray
-    # (1.6.8.1): the 4.14.0.94 manylinux_2_28 wheel bundles AlmaLinux openssl-libs
-    # 1.1.1k-17 (CVE-2026-84782 High, fix -18) and libgfortran 8.5.0-28; 5.1.0.95
-    # bundles no OpenSSL at all, libgfortran -30 and a newer ffmpeg (libavcodec 63).
-    "opencv-python>=5.1.0.95,<6",
     # >>> runtime pins: config/runtime-pins.txt (scripts/sync_runtime_pins.py writes this block)
     "openai==2.54.0",
     "litellm==1.112.9",

@@ -53,7 +53,7 @@ def build_gemini_proxy_client(model: str | None = None) -> LiteLLMClient:
     root = config.raw_connector_root_from_env(base, connector)
     api_base = f"{root}/{config.vertex_proxy_studio_api_version()}"
 
-    headers: dict[str, str] = config.api_connect_headers(base)
+    headers: dict[str, str] = config.api_connect_headers()
     token = os.environ.get("PROXY_AUTH_TOKEN")
     if token:
         headers["Authorization"] = f"Bearer {token}"

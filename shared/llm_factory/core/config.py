@@ -9,7 +9,6 @@ generation.py. Everything else is a constant here (1.4.8.5 removed the rest).
 from __future__ import annotations
 
 import os
-from urllib.parse import urlsplit
 
 from shared.utils.tls import httpx_verify
 
@@ -35,19 +34,9 @@ def raw_connector_root_from_env(base_url: str, connector_id: str) -> str:
     return f"{base_url.rstrip('/')}/api/connectors/{connector_id}"
 
 
-def api_connect_headers(base_url: str) -> dict[str, str]:
-    """The IBM API Connect headers for a proxy call to ``base_url``; empty when not configured.
-
-    They are the platform's credentials, so only the platform's own proxy hosts get them:
-    a space may name any base URL, and the secret must not go there.
-    """
-    def _origin(url: str) -> tuple[str, str]:
-        parts = urlsplit(url.strip())
-        return parts.scheme.lower(), parts.netloc.lower()
-
-    own = [_env(name) for name in (ENV_PROXY_BASE_URL, "SPACE_LAB_PROXY_BASE_URL")]
-    if _origin(base_url) not in [_origin(url) for url in own if url]:
-        return {}
+def api_connect_headers() -> dict[str, str]:
+    """The IBM API Connect headers, one pair for the whole system, sent on every proxy
+    call whatever its connector or address; empty when not configured."""
     pair = {"x-ibm-client-id": _env(ENV_PROXY_IBM_CLIENT_ID),
             "x-ibm-client-secret": _env(ENV_PROXY_IBM_CLIENT_SECRET)}
     return {name: value for name, value in pair.items() if value}

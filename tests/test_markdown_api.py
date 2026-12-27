@@ -236,7 +236,7 @@ def test_capabilities_endpoint(client):
     # Verify expected converters are present
     converter_names = [c["name"] for c in converters]
     assert "pymupdf" in converter_names
-    assert "markitdown" in converter_names
+    assert "markitdown" not in converter_names  # removed: docling reads every format it did
     assert "vlm" in converter_names
     assert "docling" in converter_names
     
@@ -274,7 +274,7 @@ def test_debug_convert_creates_a_missing_converted_dir(client, tmp_path, monkeyp
     assert r.status_code != 500
     assert missing.is_dir()
     # No worker took it, so the temporary upload is not left behind.
-    assert not (missing / "debug_doc.pdf").exists()
+    assert list(missing.iterdir()) == []
 
 
 def test_debug_convert_without_waiting_returns_the_id_at_once(monkeypatch, tmp_path):

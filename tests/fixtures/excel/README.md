@@ -3,7 +3,7 @@
 Workbooks for the `excel` converter — the path that keeps formulas and their
 row/column meaning instead of flattening a sheet to bare numbers.
 
-Rebuild them (inside the container; openpyxl ships with `markitdown[all]`):
+Rebuild them (inside the container; openpyxl is a direct dependency):
 
 ```bash
 docker compose run --rm markdown-api python tests/fixtures/excel/build_fixtures.py

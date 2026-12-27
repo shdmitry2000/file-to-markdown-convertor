@@ -1,4 +1,3 @@
-import gc
 import zmq
 import socket
 import json
@@ -1070,13 +1069,6 @@ def _warm_dbank_loop(in_q, out_q) -> None:
             _release_freed_memory()
             out_q.put(reply)
             continue
-        if layout is not None:
-            # A second set of models (~100 MB and more), of no use to a conversion: it
-            # goes before the document needs the memory. The next Inspect page loads it
-            # again (~1 s more); paging through Inspect with no conversion between keeps it.
-            layout = None
-            gc.collect()   # the models sit in reference cycles
-            _release_freed_memory()
         file_path, llm_connector = job
         try:
             from app.converters import vlm_lane
@@ -1186,7 +1178,7 @@ def _run_converter_with_timeout(
     Args:
         file_path: Path to file to convert.
         conversion_id: Used for log correlation.
-        converter_type: docling | pymupdf | markitdown | vlm | dbank | excel | slides.
+        converter_type: docling | pymupdf | vlm | dbank | excel | slides.
             A detected slide deck on the dbank lane is rerouted to slides.
         timeout_seconds: Hard wall-clock limit; process is killed if exceeded.
         do_ocr: Forwarded to the docling pipeline. Caller decides — there is no
@@ -1244,7 +1236,7 @@ def _run_converter_with_timeout(
 
     # vlm and slides render every page at 300 DPI in a fresh subprocess, and pymupdf
     # reached 1.9 GB on a 164-page PDF; the warm children (docling is pre-warmed,
-    # ~1 GB) would sit idle beside them. The light converters (excel, markitdown)
+    # ~1 GB) would sit idle beside them. The light converters (excel, diagram)
     # leave them: unloading docling for a spreadsheet would cost the next PDF a cold
     # start for nothing.
     if _target is None and converter_type in ("vlm", "slides", "pymupdf"):
@@ -1277,7 +1269,7 @@ def _run_converter_with_timeout(
                 if not process.is_alive():
                     # Crashed / killed without producing a result.
                     break
-                # The non-docling converters (vlm, markitdown, excel, pymupdf) run
+                # The non-docling converters (vlm, excel, pymupdf) run
                 # here. Easy to overlook, and overlooking it would mean cancel
                 # silently doing nothing for every converter except docling.
                 if is_cancelled(conversion_id):
@@ -1567,7 +1559,7 @@ def convert_file_to_markdown(file_path: str, conversion_id: str, result_sender_s
         return _convert_with_docling(file_path, conversion_id, result_sender_socket, source_name,
                                      llm_connector)
         
-    # Use PyMuPDF, MarkItDown, VLM, etc plugin with timeout protection
+    # Use PyMuPDF, VLM, etc plugin with timeout protection
     file_size = os.path.getsize(file_path) if os.path.exists(file_path) else 0
 
     with tracer.start_as_current_span("convert_file") as span:
@@ -1903,7 +1895,8 @@ def _serve(context, task_receiver_socket, result_sender_socket, result_address,
                         )
                 else:
                     convert_file_to_markdown(
-                        file_path, conversion_id, result_sender_socket, converter_type, **lane,
+                        file_path, conversion_id, result_sender_socket, converter_type,
+                        **({"source_name": task["source_name"]} if task.get("source_name") else {}), **lane,
                     )
             elif task_type == "chunk":
                 # Chunking via HTTP /chunk-async flow. Synchronous REQ/REP ingest

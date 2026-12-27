@@ -93,3 +93,13 @@ def slow_page_vlm_fallback_loop(in_q, out_q, *args):
          patch("app.converters.vlm.VLMConverter._build_lane", lambda self: None), \
          patch("app.converters.vlm.VLMConverter._transcribe_page", page):
         _warm_docling_loop(in_q, out_q, *args)
+
+
+def dbank_loop_without_models(in_q, out_q, *args):
+    """The real warm dbank loop; the converter does nothing, so no models load."""
+    from unittest.mock import patch
+
+    from app.workers import worker
+
+    with patch("app.converters.dbank.DbankConverter"), patch.object(worker, "_prewarm_convert"):
+        worker._warm_dbank_loop(in_q, out_q)

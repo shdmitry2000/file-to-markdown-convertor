@@ -124,7 +124,7 @@ def test_the_warm_route_checks_the_budget_after_every_job(monkeypatch, tmp_path,
     seen = []
     monkeypatch.setattr(w, "_enforce_warm_budget", seen.append)
     monkeypatch.setattr(w, "_warm_enabled", lambda: True)
-    monkeypatch.setattr(w, "_slide_deck_reason", lambda path: None)
+    monkeypatch.setattr(w, "_slide_deck_reason", lambda *_: None)
     child = getattr(w, attr)
 
     def convert(*args, **kwargs):
@@ -184,7 +184,7 @@ def test_the_warm_route_stops_the_other_child_before_the_job(monkeypatch, tmp_pa
     monkeypatch.setattr(w, "_stop_other_warm", lambda c: order.append(("stop", c)))
     monkeypatch.setattr(w, "_enforce_warm_budget", lambda c: order.append(("budget", c)))
     monkeypatch.setattr(w, "_warm_enabled", lambda: True)
-    monkeypatch.setattr(w, "_slide_deck_reason", lambda path: None)
+    monkeypatch.setattr(w, "_slide_deck_reason", lambda *_: None)
     child = getattr(w, attr)
     monkeypatch.setattr(child, "convert", lambda *a, **k: order.append(("convert", child)) or {"markdown": "# ok"})
     w._run_converter_with_timeout(str(pdf), "c1", lane, 10)

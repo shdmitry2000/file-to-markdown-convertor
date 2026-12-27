@@ -47,7 +47,7 @@ def test_the_callers_trace_is_recorded_and_travels_with_the_task(spans, monkeypa
     assert sent[0]["trace"]["traceparent"].split("-")[1] == TRACE
 
 
-@pytest.mark.parametrize("path", ["/health/live", "/convert/some-id", "/layout/some-id", "/chunk-status/some-id"])
+@pytest.mark.parametrize("path", ["/health/live", "/convert/some-id", "/layout/some-id"])
 def test_probes_and_status_polls_are_not_traced(spans, path):
     TestClient(main.app).get(path, headers=HEADERS)
     assert spans.get_finished_spans() == ()

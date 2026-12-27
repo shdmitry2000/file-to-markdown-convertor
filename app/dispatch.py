@@ -37,8 +37,6 @@ logger = logging.getLogger(__name__)
 
 def task_id(task: dict) -> str:
     kind = task.get("type")
-    if kind == "chunk":
-        return task.get("chunk_id")
     if kind == "layout":
         return task.get("layout_id")
     return task.get("conversion_id")

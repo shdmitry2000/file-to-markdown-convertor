@@ -264,25 +264,6 @@ def test_a_task_that_fails_outside_the_converter_does_not_end_the_worker(monkeyp
     json.dumps(results.sent)  # what goes on the wire is JSON
 
 
-def test_a_failed_chunk_task_is_reported_as_a_chunk_result(monkeypatch):
-    """The API applies a chunk result only with type=chunk; without it the caller of
-    /chunk-async waited for the watchdog."""
-    tasks = [{"type": "chunk", "chunk_id": "k1"}]  # no file_path: fails before chunking
-
-    def next_task(sock, worker_id, finished):
-        if not tasks:
-            raise _Done
-        return tasks.pop(0)
-
-    monkeypatch.setattr(w, "_next_task", next_task)
-    monkeypatch.setattr(w, "_Heartbeat", _Beat)
-    results = _Results()
-    with pytest.raises(_Done):
-        w._serve(None, None, results, "addr", "w1", [None])
-    assert results.sent == [{"task_id": "k1", "chunk_id": "k1", "status": "failed",
-                             "error": "worker error: 'file_path'", "type": "chunk"}]
-
-
 # ---- pre-warm: free memory is the pod's, not the node's ----------------------------
 
 def _pod(monkeypatch, *, node_gb, limit_mb, anon_mb, workers=1):

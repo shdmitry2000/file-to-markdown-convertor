@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 2
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.15' and sys_platform == 'darwin'",
@@ -36,7 +36,7 @@ constraints = [
     { name = "litellm", specifier = "==1.112.9" },
     { name = "litellm", specifier = ">=1.104.0" },
     { name = "lxml", specifier = ">=6.2.1" },
-    { name = "mail-parser", specifier = ">=4.12.0" },
+    { name = "mail-parser", specifier = ">=4.19.0" },
     { name = "marko", specifier = ">=2.2.6" },
     { name = "multidict", specifier = ">=6.9.1" },
     { name = "openai", specifier = "==2.54.0" },
@@ -854,7 +854,7 @@ wheels = [
 
 [[package]]
 name = "file-to-markdown-convertor"
-version = "1.7.7.7"
+version = "1.7.7.8"
 source = { virtual = "." }
 dependencies = [
     { name = "docling" },
@@ -1601,11 +1601,11 @@ wheels = [
 
 [[package]]
 name = "mail-parser"
-version = "4.17.0"
+version = "4.19.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/25/b5/6dc6b0ae99a9af606591777c268161f596fca8b8798cc98b9d1edfd738bc/mail_parser-4.17.0.tar.gz", hash = "sha256:e7bdd29d2103301c5d4231fd4dc61ebb0c46876d9c6674cb813e72632a3e5bd0", size = 3208909, upload-time = "2026-12-23T21:38:54.592Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/5d/9e/c0c795778d8f3c1f4e6dd56b19e5bf63be7a7a7951790750ad7f96523aa3/mail_parser-4.19.0.tar.gz", hash = "sha256:ca8403d92086f656c6dac42d78392f9ba88264ad25d3129cd268c99c252a712e", size = 3251333, upload-time = "2026-12-26T22:50:28.717Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/01/9b/086e2830e61042a1648d86d4f28bfe0447f7e801d949773d66c4e0282da5/mail_parser-4.17.0-py3-none-any.whl", hash = "sha256:0986fcbe9fcbcd9be46a6f6010d27ad7ea480059871cc04ab5b95b2c8cddf29e", size = 126564, upload-time = "2026-12-23T21:38:53.211Z" },
+    { url = "https://files.pythonhosted.org/packages/7d/bf/00bec6f18de6a4ea164faf9711ee336369c216bfb2448fdf910c54665b09/mail_parser-4.19.0-py3-none-any.whl", hash = "sha256:a35c65984f78b7b1c1d0434969c9994a4fe8d8267bfde1b982815a2aa15e6985", size = 132919, upload-time = "2026-12-26T22:50:26.97Z" },
 ]
 
 [[package]]

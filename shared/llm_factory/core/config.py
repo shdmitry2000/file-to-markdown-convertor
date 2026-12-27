@@ -9,6 +9,7 @@ generation.py. Everything else is a constant here (1.4.8.5 removed the rest).
 from __future__ import annotations
 
 import os
+from urllib.parse import urlsplit
 
 from shared.utils.tls import httpx_verify
 
@@ -32,6 +33,24 @@ def default_embedding_model_id() -> str:
 def raw_connector_root_from_env(base_url: str, connector_id: str) -> str:
     """``{PROXY_BASE_URL}/api/connectors/{id}`` (no trailing slash)."""
     return f"{base_url.rstrip('/')}/api/connectors/{connector_id}"
+
+
+def api_connect_headers(base_url: str) -> dict[str, str]:
+    """The IBM API Connect headers for a proxy call to ``base_url``; empty when not configured.
+
+    They are the platform's credentials, so only the platform's own proxy hosts get them:
+    a space may name any base URL, and the secret must not go there.
+    """
+    def _origin(url: str) -> tuple[str, str]:
+        parts = urlsplit(url.strip())
+        return parts.scheme.lower(), parts.netloc.lower()
+
+    own = [_env(name) for name in (ENV_PROXY_BASE_URL, "SPACE_LAB_PROXY_BASE_URL")]
+    if _origin(base_url) not in [_origin(url) for url in own if url]:
+        return {}
+    pair = {"x-ibm-client-id": _env(ENV_PROXY_IBM_CLIENT_ID),
+            "x-ibm-client-secret": _env(ENV_PROXY_IBM_CLIENT_SECRET)}
+    return {name: value for name, value in pair.items() if value}
 
 
 def gcp_project_id_for_vertex_proxy() -> str | None:
@@ -125,6 +144,9 @@ def embedding_from_env() -> str:
 ENV_PROXY_BASE_URL = "PROXY_BASE_URL"
 ENV_PROXY_CONNECTOR = "PROXY_CONNECTOR_ID"
 ENV_PROXY_AUTH_TOKEN = "PROXY_AUTH_TOKEN"
+# Only where the proxy is behind IBM API Connect (api_connect_headers).
+ENV_PROXY_IBM_CLIENT_ID = "PROXY_IBM_CLIENT_ID"
+ENV_PROXY_IBM_CLIENT_SECRET = "PROXY_IBM_CLIENT_SECRET"
 
 ENV_GOOGLE_CLOUD_PROJECT_ID = "GOOGLE_CLOUD_PROJECT_ID"
 ENV_GOOGLE_CLOUD_PROJECT = "GOOGLE_CLOUD_PROJECT"

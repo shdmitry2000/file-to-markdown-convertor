@@ -39,6 +39,8 @@ critical 224-page Bank Hapoalim report (duah_hapoalim.pdf):
    the page into chunks. The same pass runs the TABLE CHECK (table_check.py):
    each number in a markdown table must sit in its row and column on the page,
    which catches a right number in the wrong cell — invisible to the number check.
+   Numbers of the page missing from the answer (a table column left out) are looked
+   for too: such a page is asked up to twice more, then tagged the same way.
    A page with a large picture gets the number check only, outside the VLM's
    description of the figure, and only when a number of the page is missing from
    the answer: a chart's or letterhead's numbers are often not in the text layer.
@@ -65,7 +67,7 @@ from typing import Optional
 from app.registry import register_converter
 from .base import PDFConverter
 from .image_ids import IMAGE_TAG
-from .number_check import not_on_page, not_verbatim, numbers, numeric_runs
+from .number_check import lost_digit, lost_numbers, not_on_page, not_verbatim, numbers, numeric_runs
 from .table_check import corrected, misplaced
 
 logger = logging.getLogger(__name__)
@@ -249,6 +251,8 @@ class DbankConverter(PDFConverter):
                 last = min(page + self._batch_pages - 1, pdf.page_count)
                 self._last_doc = None  # the previous batch goes before the next one loads
                 doc = self._docling.convert(pdf_path, page_range=(page, last)).document
+                from .layout_repair import repair
+                repair(doc, pdf)
                 if self._tables_first and doc.tables:
                     from .table_rebuild import rebuild
                     rebuild(doc, pdf)
@@ -293,9 +297,11 @@ class DbankConverter(PDFConverter):
         return False
 
     def _transcribe_checked(self, img_b64: str, runs, page_index: int, picture: bool = False) -> str:
-        """Transcribe a page; if it has numbers the page does not, or numbers in the
-        wrong table cell, try once more. ``runs``: the page's numeric_runs; ``picture``:
-        the page has a large picture, which may hold numbers the text layer does not."""
+        """Transcribe a page; if it has numbers the page does not, numbers that lost a
+        digit, or numbers in the wrong table cell, try once more; if it lacks numbers of
+        the page (a lost table column), up to twice. ``runs``: the page's numeric_runs;
+        ``picture``: the page has a large picture, which may hold numbers the text layer
+        does not."""
         md = self._vlm.transcribe_page(img_b64)
         if not md.strip():
             md = self._vlm.transcribe_page(img_b64)  # a provider block is intermittent
@@ -307,20 +313,29 @@ class DbankConverter(PDFConverter):
             if picture:
                 # A letterhead image has numbers of its own (an auditor's phone list), so
                 # an extra number counts only when one of the page's numbers is missing.
-                return not_on_page(_VISUAL.sub("", text), ref) if ref - numbers(text) else [], []
-            return not_on_page(text, ref), misplaced(text, runs)[1]
+                own = _VISUAL.sub("", text)
+                bad, short, cells = not_on_page(own, ref) if ref - numbers(text) else [], lost_digit(own, runs), []
+            else:
+                bad, short, cells = not_on_page(text, ref), lost_digit(text, runs), misplaced(text, runs)[1]
+            # Each misread number is also one the text lacks: only more than those are lost.
+            lost = lost_numbers(text, runs)
+            return bad, short, cells, lost if len(lost) > len(bad) + len(short) else []
 
-        bad, cells = check(md)
-        if not bad and not cells:
+        found = check(md)
+        if not any(found):
             return md
-        retry = self._vlm.transcribe_page(img_b64)
-        retry_bad, retry_cells = check(retry)
-        if len(retry_bad) + len(retry_cells) < len(bad) + len(cells):
-            md, bad, cells = retry, retry_bad, retry_cells
-        if not bad and not cells:
-            logger.info("dbank: page %d number/table check passed on retry", page_index)
-            return md
-        if not picture and (fixed := corrected(md, runs)):
+        for _ in range(2):
+            retry = self._vlm.transcribe_page(img_b64)
+            retry_found = check(retry)
+            if sum(map(len, retry_found)) < sum(map(len, found)):
+                md, found = retry, retry_found
+            bad, short, cells, lost = found
+            if not any(found):
+                logger.info("dbank: page %d number/table check passed on retry", page_index)
+                return md
+            if not lost:  # a second retry is only for a column or line left out
+                break
+        if not picture and not lost and (fixed := corrected(md, runs)):
             logger.warning("dbank: page %d number %s misread twice, taken from the page", page_index,
                            ", ".join(f"{v:,}" for v in bad))
             return fixed
@@ -330,11 +345,21 @@ class DbankConverter(PDFConverter):
             logger.warning("dbank: page %d has numbers not on the page after retry: %s",
                            page_index, shown)
             notes.append(f"<!-- dbank: numbers not on the page: {shown} -->")
+        if short:
+            shown = "; ".join(short[:20])
+            logger.warning("dbank: page %d has numbers with a digit lost after retry: %s",
+                           page_index, shown)
+            notes.append(f"<!-- dbank: numbers with a digit lost: {shown} -->")
         if cells:
             shown = "; ".join(cells[:20])
             logger.warning("dbank: page %d has table cells off their place after retry: %s",
                            page_index, shown)
             notes.append(f"<!-- dbank: table cells not where the page has them: {shown} -->")
+        if lost:
+            shown = "; ".join(lost[:20])
+            logger.warning("dbank: page %d lacks %d numbers of the page after retry: %s",
+                           page_index, len(lost), shown)
+            notes.append(f"<!-- dbank: numbers of the page missing here: {shown} -->")
         return md + "\n\n" + "\n".join(notes)
 
     def _tables_checked(self, page, page_index: int, text: str) -> Optional[str]:

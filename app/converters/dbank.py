@@ -251,6 +251,8 @@ class DbankConverter(PDFConverter):
                 last = min(page + self._batch_pages - 1, pdf.page_count)
                 self._last_doc = None  # the previous batch goes before the next one loads
                 doc = self._docling.convert(pdf_path, page_range=(page, last)).document
+                from .layout_repair import repair
+                repair(doc, pdf)
                 if self._tables_first and doc.tables:
                     from .table_rebuild import rebuild
                     rebuild(doc, pdf)

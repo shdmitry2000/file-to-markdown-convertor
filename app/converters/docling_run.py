@@ -20,6 +20,7 @@ import pymupdf
 from docling_core.types.doc import ContentLayer
 
 from .image_ids import PLACEHOLDER, annotate_images
+from .layout_repair import repair
 from .number_check import not_verbatim, numbers, numeric_runs
 from .table_check import misplaced
 from .table_compact import compact_tables
@@ -85,6 +86,7 @@ def convert(converter, source) -> tuple[str, int, str, str]:
         for start in range(1, total + 1, size):
             doc = converter.convert(path, page_range=(start, min(start + size - 1, total))).document
             ident = ident or (repr(doc.name), repr(doc.origin))
+            repair(doc, pdf)
             md = compact_tables(annotate_images(docling_markdown(doc, path), doc))
             parts.append("\n\n".join(p for p in (md, _unverified(doc, pdf)) if p))
             del doc  # the batch goes before the next one loads

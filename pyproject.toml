@@ -83,7 +83,7 @@ constraint-dependencies = [
     # Repository advisories (2026-10-27..30), in no public feed yet: the gate's
     # advisories check blocks them.
     "grpcio>=1.85.5",
-    "mail-parser>=4.12.0",
+    "mail-parser>=4.19.0",
     # marko (via docling, .md input): 20 repository advisories published 2026-12-07
     # (GHSA-42qf-prr9-84g8 hang, GHSA-qxfh-654q-vg35 exponential footnotes, ...), fixed in 2.2.6.
     "marko>=2.2.6",

@@ -2,8 +2,8 @@
 
 Tests deliberately bypass `app.api.main` (which binds ZeroMQ + loads all
 converters at import time, ~30s cold start). They exercise the registry
-directly + check the chunker plugin's class shape, which is what the new
-/chunk endpoint dispatches to.
+directly + check the chunker plugin's class shape, which is what the chunk server
+(app/workers/chunk_server.py, development only) dispatches to.
 
 Integration test (real Docling pipeline) is marked and skipped by default.
 """
@@ -23,16 +23,11 @@ def registry_after_import():
 
 def test_docling_hybrid_chunker_registered(registry_after_import):
     """Decorator on DoclingHybridChunkerImpl populates the registry."""
-    caps = registry_after_import.get_chunker_capabilities()
-    names = {c["name"] for c in caps["chunkers"]}
-    assert "docling_hybrid" in names
-    entry = next(c for c in caps["chunkers"] if c["name"] == "docling_hybrid")
-    assert entry["label"] == "Docling · HybridChunker (Hebrew-optimized)"
-    assert "Context-aware" in entry["description"]
+    assert registry_after_import.get_chunker("docling_hybrid") is not None
 
 
 def test_registry_returns_unknown_chunker_as_none(registry_after_import):
-    """Unknown name → None (the API endpoint maps this to HTTP 400)."""
+    """Unknown name → None (the chunk server answers with an error)."""
     assert registry_after_import.get_chunker("nonexistent_chunker") is None
 
 
@@ -69,15 +64,6 @@ def test_chunker_requires_the_settings_it_will_not_guess(tmp_path):
         impl.chunk(str(pdf), {"tokenizer": "x"})
     with pytest.raises(ValueError, match="tokenizer"):
         impl.chunk(str(pdf), {"max_tokens": 128})
-
-
-def test_chunker_capabilities_endpoint_shape(registry_after_import):
-    """Shape contract for /chunk/capabilities — what v2's DoclingHybridChunker client expects."""
-    caps = registry_after_import.get_chunker_capabilities()
-    assert isinstance(caps, dict)
-    assert "chunkers" in caps and isinstance(caps["chunkers"], list)
-    for entry in caps["chunkers"]:
-        assert {"name", "label", "description"}.issubset(entry.keys())
 
 
 @pytest.mark.integration

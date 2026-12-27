@@ -108,3 +108,26 @@ def test_a_cell_the_row_does_not_have_stays_empty():
 def test_a_line_that_is_not_a_row_stays_text(words, bottom):
     doc = _table(words, bottom=bottom)
     assert len(_rows(doc)) == 1 and "Original text" in doc.export_to_markdown()
+
+
+def test_the_row_put_back_survives_the_row_repair():
+    # The box ends at the top of the last row, and docling joined the two rows above it:
+    # table_rows lays the table out again from its box, which must hold the last row too.
+    from app.converters.table_rows import repair as repair_rows
+    doc, page = _doc()
+    lines = [(107, "2024", "2023"), (127, "1,111", "2,222"), (147, "3,333", "4,444"), (167, "5,555", "6,666")]
+    for y, *texts in lines:
+        for x, text in zip((100, 250), texts):
+            page.insert_text((x, y), text, fontsize=11)
+    cells = [TableCell(text=text, start_row_offset_idx=r, end_row_offset_idx=r + 1, start_col_offset_idx=c,
+                       end_col_offset_idx=c + 1, column_header=r == 0,
+                       bbox=BoundingBox(l=x, t=t, r=x + 35, b=b, coord_origin=CoordOrigin.TOPLEFT))
+             for r, (t, b, *texts) in enumerate([(96, 108, "2024", "2023"),
+                                                 (116, 148, "1,111 3,333", "2,222 4,444")])
+             for c, (x, text) in enumerate(zip((100, 250), texts))]
+    doc.add_table(TableData(num_rows=2, num_cols=2, table_cells=cells), prov=_prov((98, 96, 290, 158)))
+    doc.add_text(DocItemLabel.TEXT, "5,555 6,666", prov=_prov((98, 156, 290, 170)))
+    repair(doc, page.parent)
+    rebuild(doc, page.parent)
+    assert repair_rows(doc.tables[0], page, 842)
+    assert _rows(doc) == [["2024", "2023"], ["1,111", "2,222"], ["3,333", "4,444"], ["5,555", "6,666"]]

@@ -108,6 +108,29 @@ def digit_groups(text: str) -> list[str]:
     return out
 
 
+def lost_digit(markdown: str, runs) -> list[str]:
+    """Numbers in ``markdown``, as written, that are one of the page's numbers with a digit
+    lost: '8,16' or '861' for 8,616. numbers() cannot see these (a broken comma group reads
+    as a list, and what is left can be under 1,000). Listed only when the page's own number
+    is missing from the text and the short one is written more often than the page has it."""
+    page_text = "\n".join(text for text, _x, _y in runs)
+    missing = [str(v) for v in (numbers(page_text) - numbers(markdown)).elements()]
+    cut = {n[:i] + n[i + 1:] for n in missing for i in range(len(n))}
+    listed = not_on_page(markdown, numbers(page_text))  # reported there already
+
+    def tokens(text):
+        return [t for t in _DIGIT_RUN.findall(text) if "." not in t]
+    page = Counter(t.replace(",", "") for t in tokens(page_text))
+    out = []
+    for tok in tokens(_COMMENTS.sub("", markdown)):
+        digits = tok.replace(",", "")
+        if digits in cut and int(digits) not in listed:
+            page[digits] -= 1
+            if page[digits] < 0:
+                out.append(tok)
+    return out
+
+
 def not_verbatim(markdown: str, runs) -> list[str]:
     """Numbers (2+ digits) in markdown copied from the page that the page does not have,
     digit for digit (``runs``: numeric_runs). For text taken from the PDF itself any

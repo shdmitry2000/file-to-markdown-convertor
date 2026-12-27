@@ -38,3 +38,8 @@ def test_the_fallback_cannot_be_turned_off(monkeypatch):
 def test_an_empty_non_pdf_still_fails_loudly():
     with pytest.raises(Exception, match="Unreadable document"):
         worker._vlm_fallback_wanted("/x/empty.docx", "  \n")
+
+
+def test_page_marks_are_not_the_documents_letters():
+    assert worker._docling_output_unusable("<!-- page 1 -->\n\n(1) 2 3 ; 4")
+    assert not worker._docling_output_unusable("<!-- page 1 -->\n\nשלום")

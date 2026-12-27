@@ -79,9 +79,9 @@ def test_assigning_cell_text_changes_the_exported_markdown(converted):
 
 
 def test_the_rebuild_reads_the_cells_back_from_the_pdf(converted):
-    from app.converters.table_rebuild import docling_markdown
+    from app.converters.table_rebuild import docling_pages
     path, doc = converted
-    md = docling_markdown(doc, path)
+    md = docling_pages(doc, path)[1]
     assert "ZZ-REBUILT" not in md and "1,332" in md  # 4 * 3 * 111, from the page itself
 
 

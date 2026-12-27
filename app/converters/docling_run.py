@@ -7,7 +7,9 @@ before the next one loads. Each batch's tables are re-read from the PDF (table_r
 its pictures identified (image_ids), and every number docling wrote that the page does
 not have, digit for digit, is listed in a comment, as are numbers it lost or put in the
 wrong table cell — docling has no VLM to fall back on, so a number it cannot vouch for is
-marked instead of passing as checked.
+marked instead of passing as checked. Every page with text starts with its original page
+number, ``<!-- page N -->``, as dbank's do (without its ``---`` between pages: it only
+adds text to the chunks); docling knows it from the same conversion.
 
 Other formats (Word, PowerPoint …) are converted whole. A Word file's page headers,
 footers and notes follow its text, under their own heading.
@@ -19,12 +21,13 @@ import os
 import pymupdf
 from docling_core.types.doc import ContentLayer
 
+from .dbank import _PAGE_MARK
 from .image_ids import PLACEHOLDER, annotate_images
 from .layout_repair import repair
 from .number_check import not_verbatim, numbers, numeric_runs
 from .table_check import misplaced
 from .table_compact import compact_tables
-from .table_rebuild import docling_markdown
+from .table_rebuild import docling_pages
 from .word_prepare import prepared
 
 
@@ -87,7 +90,11 @@ def convert(converter, source) -> tuple[str, int, str, str]:
             doc = converter.convert(path, page_range=(start, min(start + size - 1, total))).document
             ident = ident or (repr(doc.name), repr(doc.origin))
             repair(doc, pdf)
-            md = compact_tables(annotate_images(docling_markdown(doc, path), doc))
-            parts.append("\n\n".join(p for p in (md, _unverified(doc, pdf)) if p))
+            for page, md in docling_pages(doc, path).items():
+                if md.strip():
+                    md = compact_tables(annotate_images(md, doc, page=page))
+                    parts.append(f"{_PAGE_MARK.format(page)}\n\n{md}")
+            if note := _unverified(doc, pdf):
+                parts.append(note)
             del doc  # the batch goes before the next one loads
-    return "\n\n".join(p for p in parts if p), max(1, total), *(ident or ("''", "''"))
+    return "\n\n".join(parts), max(1, total), *(ident or ("''", "''"))

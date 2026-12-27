@@ -7,6 +7,7 @@ import time
 import multiprocessing
 import threading
 import queue as queue_module
+import re
 from pathlib import Path
 import frontmatter
 from datetime import datetime
@@ -240,8 +241,10 @@ _VLM_FALLBACK_MIN_LETTER_RATIO = 0.10
 def _docling_output_unusable(markdown: str) -> bool:
     """Detect text-layer garbage — e.g. an embedded font with no ToUnicode CMap,
     where extractors emit glyph/symbol codes with almost no real letters. Such
-    documents are only recoverable via the VLM (vision) path."""
-    if not markdown or not markdown.strip():
+    documents are only recoverable via the VLM (vision) path. Page marks are ours, not
+    the document's letters."""
+    markdown = re.sub(r"<!-- page \d+ -->", "", markdown or "")
+    if not markdown.strip():
         return True
     letters = _letter_count(markdown)
     if letters == 0:

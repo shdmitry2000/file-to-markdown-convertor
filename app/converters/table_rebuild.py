@@ -88,8 +88,9 @@ def as_json(doc) -> list[list[dict]]:
              for c in t.data.table_cells] for t in doc.tables]
 
 
-def docling_markdown(document, source) -> str:
-    """The document's markdown, every table cell of a PDF re-read from the PDF first.
+def docling_pages(document, source) -> dict[int, str]:
+    """``{page number: markdown}``, every table cell of a PDF re-read from the PDF first.
+    What goes on over a page break is on the page it starts on.
     docling's own Hebrew cell text has mirrored words and reversed digit groups: on the
     bench 319 wrong numbers on 20 table pages, 6 after the rebuild. A table whose rows
     docling drew wrong is laid out again from the page (table_rows). Cells docling did not
@@ -102,4 +103,4 @@ def docling_markdown(document, source) -> str:
                 if table.prov:
                     page_no = table.prov[0].page_no
                     repair(table, pdf[page_no - 1], document.pages[page_no].size.height)
-    return document.export_to_markdown()
+    return {n: document.export_to_markdown(page_no=n) for n in sorted(document.pages)}

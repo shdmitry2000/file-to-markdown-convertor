@@ -274,7 +274,7 @@ def test_debug_convert_creates_a_missing_converted_dir(client, tmp_path, monkeyp
     assert r.status_code != 500
     assert missing.is_dir()
     # No worker took it, so the temporary upload is not left behind.
-    assert not (missing / "debug_doc.pdf").exists()
+    assert list(missing.iterdir()) == []
 
 
 def test_debug_convert_without_waiting_returns_the_id_at_once(monkeypatch, tmp_path):

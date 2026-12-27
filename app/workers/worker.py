@@ -1895,7 +1895,8 @@ def _serve(context, task_receiver_socket, result_sender_socket, result_address,
                         )
                 else:
                     convert_file_to_markdown(
-                        file_path, conversion_id, result_sender_socket, converter_type, **lane,
+                        file_path, conversion_id, result_sender_socket, converter_type,
+                        **({"source_name": task["source_name"]} if task.get("source_name") else {}), **lane,
                     )
             elif task_type == "chunk":
                 # Chunking via HTTP /chunk-async flow. Synchronous REQ/REP ingest

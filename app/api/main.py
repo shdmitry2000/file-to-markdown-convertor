@@ -1,4 +1,4 @@
-from fastapi import FastAPI, Form, HTTPException, UploadFile, File
+from fastapi import FastAPI, Form, Header, HTTPException, UploadFile, File
 from fastapi.responses import Response
 from opentelemetry import propagate
 from pydantic import BaseModel, Field
@@ -9,7 +9,7 @@ import re
 import json
 import time
 import asyncio
-from typing import Any, Dict, Optional
+from typing import Annotated, Any, Dict, Optional
 import threading
 import logging
 from pathlib import Path
@@ -711,9 +711,18 @@ async def get_layout(layout_id: str):
     return out
 
 
+def _require_owner(conversion_id: str, owner: Optional[str]) -> None:
+    """404 unless the job belongs to ``owner``: the signed-in person the frontend names for
+    a /debug/convert upload (X-Conversion-Owner). A job without an owner (an ingest) is only
+    for callers that name none, so a person never reads it by its id."""
+    if (conversion_details_db.get(conversion_id) or {}).get("owner") != (owner or None):
+        raise HTTPException(status_code=404, detail="Conversion ID not found")
+
+
 @app.get("/convert/{conversion_id}")
-async def get_status(conversion_id: str):
+async def get_status(conversion_id: str, x_conversion_owner: Annotated[Optional[str], Header()] = None):
     logger.info(f"Request for status of conversion ID: {conversion_id}")
+    _require_owner(conversion_id, x_conversion_owner)
     status = conversion_status_db.get(conversion_id)
     if status is None:
         logger.warning(f"Conversion ID not found: {conversion_id}")
@@ -974,13 +983,15 @@ async def debug_convert_file(
     converter_type: Optional[str] = Form(None),
     wait: bool = Form(False),
     llm: Optional[str] = Form(None),
+    x_conversion_owner: Annotated[Optional[str], Header()] = None,
 ):
     """Upload a document and test conversion with timing.
 
     Routes by format so the check exercises the same converter the ingest path
     would pick (.xlsx/.xlsm/.xls → excel, everything else → docling). Pass
     `converter_type` to force a specific one, and `llm` (the JSON object /convert
-    takes) to convert with another LLM than the converter LLM.
+    takes) to convert with another LLM than the converter LLM. With X-Conversion-Owner,
+    only that owner can read the job's status and result.
 
     Returns as soon as the job is queued (the default, ``wait=false``); poll
     ``GET /convert/{id}`` and fetch ``/debug/conversion/{id}/result``. A large PDF
@@ -1001,7 +1012,11 @@ async def debug_convert_file(
     # Save uploaded file temporarily
     # get_converted_files_dir() creates the directory: on a fresh PVC (OCP) nothing
     # else has yet, and only the worker used to, so this upload raised FileNotFoundError.
-    temp_path = get_converted_files_dir() / f"debug_{file.filename}"
+    # Named by the job: under the upload's own name, two people sending contract.docx at
+    # once shared one file, and the first job converted the second person's document.
+    conversion_id = str(uuid.uuid4())
+    _prune_converted_outputs()
+    temp_path = get_converted_files_dir() / f"debug_{conversion_id}{Path(file.filename or '').suffix}"
     # In 1 MB pieces: a whole-file read() held the upload in the API process, which
     # shares the pod's memory limit with the converters.
     with open(temp_path, "wb") as f:
@@ -1009,13 +1024,13 @@ async def debug_convert_file(
             await asyncio.to_thread(f.write, chunk)
     
     file_size = temp_path.stat().st_size
-    conversion_id = str(uuid.uuid4())
     logger.info(f"Generated debug conversion ID {conversion_id} for {file.filename}")
     
     # Send to worker
     task = {
         "conversion_id": conversion_id,
         "file_path": str(temp_path),
+        "source_name": file.filename,
         "converter_type": selected_converter,
         **({"llm_connector": lane} if lane else {}),
     }
@@ -1029,11 +1044,13 @@ async def debug_convert_file(
     _prune_finished_records()
     conversion_status_db[conversion_id] = "pending"
     last_polled_at[conversion_id] = time.time()
+    conversion_waiters[conversion_id] = 1   # one reader: its output goes once it is read
     conversion_details_db[conversion_id] = {
         "filename": file.filename,
         "file_size": file_size,
         "started_at": start_time,
         "debug_input": str(temp_path),
+        "owner": x_conversion_owner or None,
     }
     pending_conversions_db[conversion_id] = {
         "filename": file.filename,
@@ -1060,22 +1077,7 @@ async def debug_convert_file(
         if status in ["completed", "success", "failed", "error"]:
             elapsed = time.time() - start_time
             
-            # Try to find output path. The worker names the output after the
-            # file it was given — which here is the debug_-prefixed temp copy —
-            # so check that first; the unprefixed name is kept for callers that
-            # dropped the file in themselves. Checking only the stripped name is
-            # why output_available used to report false on every success.
-            output_path = None
-            converted_dir = Path(settings.CONVERTED_FILES_DIR)
-            stem = temp_path.stem.replace("debug_", "")
-            reported = _output_path(conversion_id)
-            for candidate in ((Path(reported) if reported else converted_dir / "-"),
-                              converted_dir / f"debug_{stem}.md", converted_dir / f"{stem}.md"):
-                if candidate.exists():
-                    output_path = str(candidate)
-                    conversion_details_db[conversion_id]["output_path"] = output_path
-                    break
-            
+            output_path = _output_path(conversion_id)
             return {
                 "conversion_id": conversion_id,
                 "filename": file.filename,
@@ -1083,7 +1085,7 @@ async def debug_convert_file(
                 "status": status,
                 "conversion_time_seconds": round(elapsed, 2),
                 "converter_type": selected_converter,
-                "output_available": output_path is not None
+                "output_available": bool(output_path and os.path.exists(output_path))
             }
         
         # Move to active on first poll
@@ -1101,58 +1103,44 @@ async def debug_convert_file(
 
 
 @app.get("/debug/conversion/{conversion_id}/result")
-async def get_converted_result(conversion_id: str, download: bool = False):
-    """View or download converted markdown."""
+async def get_converted_result(conversion_id: str, download: bool = False,
+                               x_conversion_owner: Annotated[Optional[str], Header()] = None):
+    """View or download converted markdown, once: it is deleted when it has been read."""
     logger.info(f"Request for conversion result: {conversion_id}")
-    
+
     if conversion_id not in conversion_status_db:
         raise HTTPException(status_code=404, detail="Conversion ID not found")
+    _require_owner(conversion_id, x_conversion_owner)
     if conversion_id in last_polled_at:
         last_polled_at[conversion_id] = time.time()
-    
+
     status = conversion_status_db.get(conversion_id)
     if status not in ["completed", "success"]:
         raise HTTPException(status_code=400, detail=f"Conversion not completed (status: {status})")
-    
+
+    # The job's own output only: a lookup by file name could find another person's.
     details = conversion_details_db.get(conversion_id, {})
-    output_path = details.get("output_path")
-    
-    # Try to find output file if not stored
-    if not output_path or not Path(output_path).exists():
-        # Try to reconstruct path from filename
-        filename = details.get("filename", "")
-        if filename:
-            converted_dir = Path(settings.CONVERTED_FILES_DIR)
-            stem = Path(filename).stem
-            reported = _output_path(conversion_id)
-            potential_paths = [
-                Path(reported) if reported else converted_dir / "-",
-                converted_dir / f"{stem}.md",
-                converted_dir / f"debug_{stem}.md"
-            ]
-            for p in potential_paths:
-                if p.exists():
-                    output_path = str(p)
-                    break
-    
-    if not output_path or not Path(output_path).exists():
+    output_path = _output_path(conversion_id)
+    if not output_path or not os.path.exists(output_path):
         raise HTTPException(status_code=404, detail="Converted file not found")
-    
+
     content = await asyncio.to_thread(_read_text, output_path)
-    
+    _release_output(conversion_id)
+    # A second read must not count again: the same bytes in another job share the file.
+    details.pop("output_file", None)
+
     if download:
         return Response(
             content=content,
             media_type="text/markdown",
             headers={"Content-Disposition": f"attachment; filename={Path(output_path).name}"}
         )
-    
+
     return {
         "conversion_id": conversion_id,
         "filename": details.get("filename"),
         "markdown_length": len(content),
         "markdown_content": content,
-        "output_path": output_path
     }
 
 

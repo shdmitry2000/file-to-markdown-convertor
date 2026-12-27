@@ -16,6 +16,7 @@ from typing import Any, AsyncIterator
 
 from ...core import config
 from ...core import generation
+from pydantic_core import to_jsonable_python
 from pydantic_ai.models import (
     Model, ModelSettings, ModelRequestParameters, RunContext,
     StreamedResponse, ModelResponsePartsManager,
@@ -25,6 +26,7 @@ from pydantic_ai.messages import (
     ModelRequest,
     ModelResponse,
     ModelResponseStreamEvent,
+    RetryPromptPart,
     TextPart,
     SystemPromptPart,
     UserPromptPart,
@@ -33,6 +35,19 @@ from pydantic_ai.messages import (
 )
 
 logger = logging.getLogger(__name__)
+
+#: Gemini 3 and later refuse a turn whose first functionCall comes back without the
+#: thoughtSignature the model gave it. A call that lost it (a chat history rebuilt from the
+#: browser, another model's call) carries Google's documented placeholder instead.
+_NO_SIGNATURE = "skip_thought_signature_validator"
+
+
+def _signature_details(vertex_part: dict[str, Any]) -> dict[str, Any]:
+    """The ToolCallPart fields that keep a functionCall's thoughtSignature for the next turn."""
+    signature = vertex_part.get("thoughtSignature") or vertex_part.get("thought_signature")
+    if not signature:
+        return {}
+    return {"provider_name": "vertex_proxy", "provider_details": {"thought_signature": signature}}
 
 
 class VertexProxyError(Exception):
@@ -67,9 +82,7 @@ class VertexProxyAPIError(VertexProxyError):
 class _VertexProxyStreamedResponse(StreamedResponse):
     """StreamedResponse implementation for VertexProxyModel."""
 
-    http_client: httpx.AsyncClient
-    stream_url: str
-    payload: dict[str, Any]
+    http_response: httpx.Response   # open, its status already checked
     _model_name: str
     _timestamp: Any = None
 
@@ -95,48 +108,45 @@ class _VertexProxyStreamedResponse(StreamedResponse):
         return self._timestamp
 
     async def _get_event_iterator(self) -> AsyncIterator[ModelResponseStreamEvent]:
-        async with self.http_client.stream("POST", self.stream_url, json=self.payload) as response:
-            response.raise_for_status()
-            async for line in response.aiter_lines():
-                if not line or not line.strip():
-                    continue
-                if line.startswith("data: "):
-                    line = line[6:]
-                try:
-                    chunk_data = json.loads(line)
-                    items = chunk_data if isinstance(chunk_data, list) else [chunk_data]
-                    for item_index, item in enumerate(items):
-                        candidates = item.get("candidates") if isinstance(item, dict) else None
-                        if not candidates:
-                            continue
-                        parts = candidates[0].get("content", {}).get("parts", [])
-                        for part_index, part in enumerate(parts):
-                            vendor_part_id = (item_index, part_index)
-
-                            # Text deltas
-                            if "text" in part and part["text"]:
-                                for event in self._parts_manager.handle_text_delta(
-                                    vendor_part_id=vendor_part_id,
-                                    content=part["text"],
-                                ):
-                                    yield event
-
-                            # Tool/function calls are critical for streamed tool execution.
-                            elif "functionCall" in part:
-                                func_call = part.get("functionCall") or {}
-                                tool_name = func_call.get("name")
-                                if not tool_name:
-                                    continue
-                                args = func_call.get("args", {})
-                                event = self._parts_manager.handle_tool_call_part(
-                                    vendor_part_id=vendor_part_id,
-                                    tool_name=tool_name,
-                                    args=args,
-                                    tool_call_id=None,
-                                )
+        async for line in self.http_response.aiter_lines():
+            if not line or not line.strip():
+                continue
+            if line.startswith("data: "):
+                line = line[6:]
+            try:
+                chunk_data = json.loads(line)
+                items = chunk_data if isinstance(chunk_data, list) else [chunk_data]
+                for item_index, item in enumerate(items):
+                    candidates = item.get("candidates") if isinstance(item, dict) else None
+                    if not candidates:
+                        continue
+                    parts = candidates[0].get("content", {}).get("parts", [])
+                    for part_index, part in enumerate(parts):
+                        # Text deltas
+                        if "text" in part and part["text"]:
+                            for event in self._parts_manager.handle_text_delta(
+                                vendor_part_id=(item_index, part_index),
+                                content=part["text"],
+                            ):
                                 yield event
-                except (json.JSONDecodeError, KeyError, IndexError):
-                    continue
+
+                        # Tool/function calls are critical for streamed tool execution.
+                        elif "functionCall" in part:
+                            func_call = part.get("functionCall") or {}
+                            tool_name = func_call.get("name")
+                            if not tool_name:
+                                continue
+                            # No vendor id: a call arrives whole, and the indexes start again in
+                            # every chunk, so a second call would replace the first.
+                            yield self._parts_manager.handle_tool_call_part(
+                                vendor_part_id=None,
+                                tool_name=tool_name,
+                                args=func_call.get("args", {}),
+                                tool_call_id=None,
+                                **_signature_details(part),
+                            )
+            except (json.JSONDecodeError, KeyError, IndexError):
+                continue
 
 
 class VertexProxyModel(Model):
@@ -217,7 +227,7 @@ class VertexProxyModel(Model):
         temp = _setting("temperature") if model_settings else None
         if temp is not None:
             gen_config["temperature"] = temp
-        elif model_request_parameters.function_tools:
+        elif model_request_parameters.function_tools or model_request_parameters.output_tools:
             # Default to 0.1 when tools are available, for reliable tool calling
             # (matches old gemini_proxy_core behavior).
             gen_config["temperature"] = 0.1
@@ -244,7 +254,8 @@ class VertexProxyModel(Model):
         """CRITICAL: One Tool object with all functionDeclarations — multiple Tool
         objects (each with one declaration) returns 400 from Vertex Gemini."""
         declarations: list[dict[str, Any]] = []
-        for tool in model_request_parameters.function_tools:
+        # Output tools are declared like the others: the agent ends its run when one is called.
+        for tool in (*model_request_parameters.function_tools, *model_request_parameters.output_tools):
             func_decl = {
                 "name": tool.name,
                 "description": tool.description or "",
@@ -260,25 +271,33 @@ class VertexProxyModel(Model):
             declarations.append(func_decl)
         return [{"functionDeclarations": declarations}] if declarations else None
 
+    def _build_payload(
+        self,
+        messages: list[ModelMessage],
+        model_settings: ModelSettings | None,
+        model_request_parameters: ModelRequestParameters,
+    ) -> dict[str, Any]:
+        """The request body, one builder for request() and request_stream()."""
+        payload: dict[str, Any] = {
+            "contents": self._convert_messages(messages),
+            "generationConfig": self._build_generation_config(model_settings, model_request_parameters),
+        }
+        # An Agent's `instructions` are not message parts: left out, the model answers with no rules.
+        instructions = self._get_instruction_parts(messages, model_request_parameters)
+        if instructions:
+            payload["systemInstruction"] = {"parts": [{"text": part.content} for part in instructions]}
+        tools = self._build_tools(model_request_parameters)
+        if tools:
+            payload["tools"] = tools
+        return payload
+
     async def request(
         self,
         messages: list[ModelMessage],
         model_settings: ModelSettings | None,
         model_request_parameters: ModelRequestParameters
     ) -> ModelResponse:
-        contents = self._convert_messages(messages)
-        gen_config = self._build_generation_config(model_settings, model_request_parameters)
-        payload: dict[str, Any] = {"contents": contents, "generationConfig": gen_config}
-
-        logger.debug(f"REQUEST PAYLOAD generationConfig: {gen_config}")
-
-        tools = self._build_tools(model_request_parameters)
-        if tools:
-            payload["tools"] = tools
-            logger.info(
-                f"Declaring {len(tools[0]['functionDeclarations'])} tools to Vertex AI "
-                f"in a single Tool object"
-            )
+        payload = self._build_payload(messages, model_settings, model_request_parameters)
 
         last_error = None
         for attempt in range(self._max_retries):
@@ -405,8 +424,16 @@ class VertexProxyModel(Model):
                             "functionResponse": {
                                 "name": part.tool_name,
                                 "response": {
-                                    "content": part.content
+                                    "content": to_jsonable_python(part.content)
                                 }
+                            }
+                        })
+                    elif isinstance(part, RetryPromptPart):
+                        # A refused call: every functionCall needs its functionResponse.
+                        user_parts.append({"text": part.model_response()} if part.tool_name is None else {
+                            "functionResponse": {
+                                "name": part.tool_name,
+                                "response": {"error": part.model_response()},
                             }
                         })
                 
@@ -418,17 +445,20 @@ class VertexProxyModel(Model):
                     
             elif isinstance(msg, ModelResponse):
                 model_parts = []
+                first_call = True   # only a turn's first call must carry a signature
                 for part in msg.parts:
                     if isinstance(part, TextPart):
                         model_parts.append({"text": part.content})
                     elif isinstance(part, ToolCallPart):
                         # Tool calls go as functionCall parts in Vertex AI format
-                        model_parts.append({
-                            "functionCall": {
-                                "name": part.tool_name,
-                                "args": part.args.args_dict if hasattr(part.args, 'args_dict') else {}
-                            }
-                        })
+                        call: dict[str, Any] = {
+                            "functionCall": {"name": part.tool_name, "args": part.args_as_dict()}
+                        }
+                        signature = (part.provider_details or {}).get("thought_signature")
+                        if signature or first_call:
+                            call["thoughtSignature"] = signature or _NO_SIGNATURE
+                        first_call = False
+                        model_parts.append(call)
                 
                 if model_parts:
                     contents.append({
@@ -485,7 +515,7 @@ class VertexProxyModel(Model):
                             parts.append(ToolCallPart(
                                 tool_name=tool_name,
                                 args=args_dict,
-                                tool_call_id=None  # Vertex AI doesn't provide IDs
+                                **_signature_details(vertex_part),
                             ))
                             logger.info(f"Model called tool: {tool_name} with args: {args_dict}")
 
@@ -512,26 +542,23 @@ class VertexProxyModel(Model):
         model_request_parameters: ModelRequestParameters,
         run_context: RunContext[Any] | None = None,
     ) -> AsyncIterator[StreamedResponse]:
-        contents = self._convert_messages(messages)
-        payload: dict[str, Any] = {
-            "contents": contents,
-            "generationConfig": self._build_generation_config(
-                model_settings, model_request_parameters
-            ),
-        }
-
-        tools = self._build_tools(model_request_parameters)
-        if tools:
-            payload["tools"] = tools
-
+        payload = self._build_payload(messages, model_settings, model_request_parameters)
         stream_url = self._api_url.replace(":generateContent", ":streamGenerateContent") + "?alt=sse"
-        yield _VertexProxyStreamedResponse(
-            model_request_parameters=model_request_parameters,
-            http_client=self._http_client,
-            stream_url=stream_url,
-            payload=payload,
-            _model_name=self._model_name,
-        )
+        async with self._http_client.stream("POST", stream_url, json=payload) as response:
+            # Checked here, while the stream opens: RetryingModel waits out a busy provider
+            # only until then.
+            if response.is_error:
+                body = (await response.aread()).decode(errors="replace")
+                raise VertexProxyAPIError(
+                    f"HTTP {response.status_code} error from proxy: {body[:200]}",
+                    status_code=response.status_code,
+                    response_body=body,
+                )
+            yield _VertexProxyStreamedResponse(
+                model_request_parameters=model_request_parameters,
+                http_response=response,
+                _model_name=self._model_name,
+            )
 
     async def __aenter__(self):
         return self

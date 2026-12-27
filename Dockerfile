@@ -147,6 +147,19 @@ RUN $VENV -c "import pathlib, pymupdf; \
       assert u.find_spec('pymupdf.__main__') is None, 'pymupdf CLI still present'; \
       print('pymupdf CLI entry point removed; pymupdf + pymupdf4llm intact')"
 
+# Drop the parts of torch that only building or testing torch needs (~190 MB unpacked):
+# its own tests, the C++ headers and the test programs in bin/. torch_shm_manager stays:
+# without it `import torch` fails. Here in the builder, so they never reach a layer of
+# the final image.
+RUN $VENV -c "import importlib.util as u, pathlib, shutil; \
+      t = pathlib.Path(u.find_spec('torch').submodule_search_locations[0]); \
+      shutil.rmtree(t / 'test'); \
+      shutil.rmtree(t / 'include'); \
+      [shutil.rmtree(p) if p.is_dir() else p.unlink() \
+       for p in (t / 'bin').iterdir() if p.name != 'torch_shm_manager']" \
+ && $VENV -c "import torch, torchvision, transformers, docling; \
+      print('torch', torch.__version__, 'without tests, headers and test programs')"
+
 # Bake docling's models into the image (layout + table structure, WITHOUT OCR).
 # This used to only construct a DocumentConverter, which since docling 2.x loads
 # models lazily on the first convert — so it downloaded nothing, the image shipped
@@ -162,6 +175,23 @@ download_models(output_dir=Path('/opt/docling-models'), with_layout=True, \
     with_tableformer=True, with_code_formula=False, with_picture_classifier=False, \
     with_rapidocr=False); \
 print('Docling models baked into /opt/docling-models (layout + table, without OCR)'); \
+"
+
+# The downloader also fetches the layout model's ONNX copy (164 MB), which only docling's
+# onnxruntime engine reads; docling's default, and ours, is the torch copy. Drop it, then
+# convert a page offline: if a docling upgrade changes the default, the build fails here.
+RUN $VENV -c "import shutil; \
+      shutil.rmtree('/opt/docling-models/docling-project--docling-layout-heron-onnx')" \
+ && DOCLING_ARTIFACTS_PATH=/opt/docling-models HF_HUB_OFFLINE=1 $VENV -c "\
+import pymupdf; \
+from docling.datamodel.base_models import InputFormat; \
+from docling.datamodel.pipeline_options import PdfPipelineOptions; \
+from docling.document_converter import DocumentConverter, PdfFormatOption; \
+d = pymupdf.open(); d.new_page().insert_text((72, 72), 'layout check'); d.save('/tmp/check.pdf'); \
+o = PdfPipelineOptions(do_ocr=False); \
+c = DocumentConverter(format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=o)}); \
+assert 'layout check' in c.convert('/tmp/check.pdf').document.export_to_markdown(); \
+print('ONNX layout copy removed; docling converts a page offline'); \
 "
 
 # Bake the docling_hybrid chunker's tokenizer (tokenizer files only, ~25 MB — not the

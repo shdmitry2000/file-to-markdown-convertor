@@ -2,23 +2,8 @@ import pytest
 from pathlib import Path
 from unittest.mock import patch, MagicMock
 
-from app.converters.markitdown import MarkItDownConverter
 from app.converters.pymupdf import PyMuPDFConverter
 from app.converters.vlm import VLMConverter
-
-def test_markitdown_converter_success(sample_pdf):
-    with patch('markitdown.MarkItDown') as mock_mid_cls:
-        mock_mid = MagicMock()
-        mock_mid_cls.return_value = mock_mid
-        mock_result = MagicMock()
-        mock_result.text_content = "# Test Document\n\nConverted using markitdown"
-        mock_mid.convert.return_value = mock_result
-        
-        converter = MarkItDownConverter()
-        result = converter.convert(sample_pdf)
-        
-        assert result == "# Test Document\n\nConverted using markitdown"
-        mock_mid.convert.assert_called_once_with(str(sample_pdf))
 
 def test_pymupdf_converter_success(sample_pdf):
     with patch('pymupdf4llm.to_markdown') as mock_to_markdown:

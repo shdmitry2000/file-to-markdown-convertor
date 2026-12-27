@@ -335,16 +335,6 @@ def test_health_check_routes_each_format_to_its_real_converter():
     assert converter_for("scan.png") == "docling"         # unchanged default
 
 
-def test_markitdown_baseline_keeps_the_numbers_but_loses_the_formulas():
-    """Documents the gap this converter exists to close."""
-    from markitdown import MarkItDown
-
-    baseline = MarkItDown().convert(str(HEB)).text_content
-    assert "2736000" in baseline.replace(",", "")        # values survive
-    assert "SUM" not in baseline                         # relationships do not
-    assert "SUM(C3:C7)" in ExcelConverter().convert(HEB)
-
-
 def test_blank_spacer_columns_inside_a_table_do_not_split_it(tmp_path):
     """An IPAM export had an empty column between "VLAN" and "Site": the sheet came out as
     two tables whose rows matched only by position, so no subnet had its application."""

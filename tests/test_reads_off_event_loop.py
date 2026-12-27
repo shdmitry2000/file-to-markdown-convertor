@@ -45,20 +45,22 @@ def md_reads(monkeypatch):
     return on_loop
 
 
-def test_debug_result_reads_in_a_thread(client, tmp_path, md_reads):
+def test_debug_result_reads_in_a_thread(client, tmp_path, md_reads, monkeypatch):
     from app.api import main
 
-    out = tmp_path / "result.md"
-    out.write_text("# converted", encoding="utf-8")
-    cid = "off-loop-1"
-    main.conversion_status_db[cid] = "completed"
-    main.conversion_details_db[cid] = {"output_path": str(out), "filename": "x.pdf"}
+    monkeypatch.setattr(main.settings, "CONVERTED_FILES_DIR", str(tmp_path))
+    ids = ("off-loop-1", "off-loop-2")   # a result is read once, so one job per read
+    for n, cid in enumerate(ids):
+        (tmp_path / f"{n:032x}.md").write_text("# converted", encoding="utf-8")
+        main.conversion_status_db[cid] = "completed"
+        main.conversion_details_db[cid] = {"output_file": f"{n:032x}.md", "filename": "x.pdf"}
     try:
-        resp = client.get(f"/debug/conversion/{cid}/result")
-        dl = client.get(f"/debug/conversion/{cid}/result?download=true")
+        resp = client.get(f"/debug/conversion/{ids[0]}/result")
+        dl = client.get(f"/debug/conversion/{ids[1]}/result?download=true")
     finally:
-        main.conversion_status_db.pop(cid, None)
-        main.conversion_details_db.pop(cid, None)
+        for cid in ids:
+            main.conversion_status_db.pop(cid, None)
+            main.conversion_details_db.pop(cid, None)
 
     assert resp.status_code == 200 and resp.json()["markdown_content"] == "# converted"
     assert dl.status_code == 200 and dl.text == "# converted"

@@ -96,9 +96,12 @@ def request_timeout_for(params: Any = None) -> float:
 
 def gemini_major_version(model: str) -> Optional[int]:
     """Major Gemini version in a model string (``vertex_ai/gemini-3.5-flash`` → 3),
-    or None if it isn't Gemini."""
-    match = re.search(r"gemini-(\d+)", model or "")
-    return int(match.group(1)) if match else None
+    or None if it isn't Gemini. ``gemini-helium`` carries no number: it succeeds
+    gemini-4-hydrogen and takes the same settings, so it counts as 4."""
+    match = re.search(r"gemini-(\d+|helium)", model or "")
+    if not match:
+        return None
+    return 4 if match.group(1) == "helium" else int(match.group(1))
 
 
 def floor_temperature(model: str, temperature: float, *, lane_name: str = "llm") -> float:

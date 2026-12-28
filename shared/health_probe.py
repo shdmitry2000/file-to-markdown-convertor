@@ -52,10 +52,12 @@ _STARTED = time.monotonic()
 
 def install_health(app, service: str, *, version: Optional[str] = None,
                    checks: Optional[dict[str, Check]] = None, extra: Optional[dict] = None,
+                   report_only: tuple[str, ...] = (),
                    info: Optional[Callable[[], Awaitable[dict]]] = None) -> dict:
     """Add /health/live, /health/ready and /health/info to ``app``.
     ``extra`` joins every body (templates: system_id); ``info`` adds the module's details
-    to /health/info only.
+    to /health/info only. A failing check named in ``report_only`` is run, logged and shown
+    in ``checks`` and ``codes``, but the module stays ready.
     The start record is made when the app's lifespan starts (see _with_start_record)."""
     version = version or getattr(app, "version", None)
     checks = checks or {}
@@ -70,7 +72,8 @@ def install_health(app, service: str, *, version: Optional[str] = None,
 
     @app.api_route("/health/ready", methods=["GET", "HEAD"], tags=["health"])
     async def health_ready():
-        ok, results, codes = await evaluate(checks)
+        _, results, codes = await evaluate(checks)
+        ok = all(passed for name, passed in results.items() if name not in report_only)
         return JSONResponse({"status": "ready" if ok else "not_ready", **ident, "checks": results,
                              "codes": codes}, status_code=200 if ok else 503)
 

@@ -104,6 +104,12 @@ def gemini_major_version(model: str) -> Optional[int]:
     return 4 if match.group(1) == "helium" else int(match.group(1))
 
 
+def takes_schema(model: str) -> bool:
+    """Gemini 4 needs the answer's JSON Schema where a prompt lists lookups to choose from: it otherwise tries to call
+    them as functions and returns nothing (MALFORMED_FUNCTION_CALL). Older models answer without it."""
+    return (gemini_major_version(model) or 0) >= 4
+
+
 def floor_temperature(model: str, temperature: float, *, lane_name: str = "llm") -> float:
     """``temperature``, raised to the model's floor if it documents one."""
     major = gemini_major_version(model)

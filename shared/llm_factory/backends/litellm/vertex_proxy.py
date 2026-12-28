@@ -212,7 +212,7 @@ class VertexProxyClient:
         self,
         prompt: str,
         system: str = "",
-        response_format: dict[str, str] | None = None,
+        response_format: dict[str, Any] | None = None,
         generation: "GenerationParams | None" = None,
         cached: str | None = None,
     ) -> dict[str, Any]:
@@ -260,6 +260,8 @@ class VertexProxyClient:
 
         if response_format and response_format.get("type") == "json_object":
             payload["generationConfig"]["responseMimeType"] = "application/json"
+            if response_format.get("schema") and _generation.takes_schema(self._model):
+                payload["generationConfig"]["responseJsonSchema"] = response_format["schema"]
         if cached:
             # The cache holds the system prompt and the document (core/context_cache.py).
             payload["cachedContent"] = cached
@@ -355,6 +357,7 @@ class VertexProxyClient:
         *,
         generation: GenerationParams | None = None,
         cached: str | None = None,
+        schema: dict | None = None,
     ) -> LLMResult:
         """JSON-mode completion.
 
@@ -370,7 +373,7 @@ class VertexProxyClient:
             prompt,
             system,
             generation=generation,
-            response_format={"type": "json_object"},
+            response_format={"type": "json_object", "schema": schema},
             cached=cached,
         )
 

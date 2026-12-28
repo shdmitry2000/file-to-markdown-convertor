@@ -1,3 +1,3 @@
 # Package marker for app module
 
-__version__ = "1.8.0"
+__version__ = "1.8.1"

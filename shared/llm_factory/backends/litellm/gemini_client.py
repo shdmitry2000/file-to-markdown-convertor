@@ -53,7 +53,7 @@ class GeminiClient:
 
     @resilient
     async def text(
-        self, prompt: str, system: str = "", *, generation: GenerationParams | None = None,
+        self, prompt: str, system: str = "", *, generation: GenerationParams | None = None, schema: dict | None = None,
     ) -> LLMResult:
         from google.genai import types
 
@@ -65,6 +65,8 @@ class GeminiClient:
             # Off unless asked, as on every lane: budget 0, the payload the proxy sends.
             thinking_config=(None if _generation.thinking_on(generation)
                              else types.ThinkingConfig.model_validate(_generation.thinking_off_config(self.model))),
+            **({"response_mime_type": "application/json", "response_json_schema": schema}
+               if schema and _generation.takes_schema(self.model) else {}),
         )
         response = await (await self._sdk()).aio.models.generate_content(
             model=self.model,
@@ -77,9 +79,9 @@ class GeminiClient:
 
     @resilient
     async def json(
-        self, prompt: str, system: str = "", *, generation: GenerationParams | None = None,
+        self, prompt: str, system: str = "", *, generation: GenerationParams | None = None, schema: dict | None = None,
     ) -> LLMResult:
-        result = await self.text(prompt, system, generation=generation)
+        result = await self.text(prompt, system, generation=generation, schema=schema)
         result.data = _parse_json(result.text)
         candidates = getattr(result.raw, "candidates", None) or []
         reason = getattr(candidates[0], "finish_reason", None) if candidates else None

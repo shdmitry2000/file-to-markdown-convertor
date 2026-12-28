@@ -24,6 +24,7 @@ from typing import Any
 
 from ...core.protocol import GenerationParams, LLMClient, LLMResult
 from ...core import generation
+from ...core.generation import takes_schema
 from ...core.resilience import resilient, resilient_stream, resilient_sync, within_deadline
 from ...core.json_loads import loads_tolerant
 from shared.utils.tls import httpx_verify
@@ -410,6 +411,7 @@ class LiteLLMClient(LLMClient):
         *,
         generation: GenerationParams | None = None,
         cached: str | None = None,
+        schema: dict | None = None,
     ) -> LLMResult:
         """JSON-mode completion.
 
@@ -428,7 +430,8 @@ class LiteLLMClient(LLMClient):
         ), cached)
         resp = await self._acompletion(
             call_kwargs, messages=_messages(system, prompt),
-            response_format={"type": "json_object"})
+            response_format={"type": "json_schema", "json_schema": {"name": "answer", "schema": schema}}
+            if schema and takes_schema(self._model) else {"type": "json_object"})
         content = (resp.choices[0].message.content or "")
         truncated = getattr(resp.choices[0], "finish_reason", None) == "length"
         data = loads_tolerant(

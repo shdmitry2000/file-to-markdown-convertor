@@ -76,8 +76,11 @@ class LLMClient(Protocol):
         """Plain text completion."""
         ...
 
-    async def json(self, prompt: str, system: str = "") -> LLMResult:
-        """JSON-mode completion. The returned LLMResult.data is parsed JSON."""
+    async def json(self, prompt: str, system: str = "", *, schema: dict | None = None) -> LLMResult:
+        """JSON-mode completion. The returned LLMResult.data is parsed JSON.
+
+        ``schema``: the JSON Schema of the answer, for a prompt that lists lookups to choose from. Sent to the
+        models that need it (generation.takes_schema)."""
         ...
 
     async def embedding(self, text: str | list[str]) -> list[list[float]]:

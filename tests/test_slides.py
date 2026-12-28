@@ -105,8 +105,8 @@ def test_scanned_portrait_is_not_a_deck(tmp_path):
 def _convert(pdf: Path, outputs: list[str]):
     conv = SlidesConverter(vlm_concurrency=2)
     vlm = MagicMock()
-    vlm.transcribe_page.side_effect = list(outputs)
-    with patch.object(SlidesConverter, "_render", return_value="IMG"), \
+    vlm.transcribe_page.side_effect = lambda img: img  # by slide: two calls run at once, in any order
+    with patch.object(SlidesConverter, "_render", side_effect=list(outputs)), \
          patch.object(conv, "_ensure_vlm", side_effect=lambda: setattr(conv, "_vlm", vlm)):
         return conv.convert(pdf), vlm
 

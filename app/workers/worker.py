@@ -241,9 +241,11 @@ _VLM_FALLBACK_MIN_LETTER_RATIO = 0.10
 def _docling_output_unusable(markdown: str) -> bool:
     """Detect text-layer garbage — e.g. an embedded font with no ToUnicode CMap,
     where extractors emit glyph/symbol codes with almost no real letters. Such
-    documents are only recoverable via the VLM (vision) path. Page marks are ours, not
-    the document's letters."""
-    markdown = re.sub(r"<!-- page \d+ -->", "", markdown or "")
+    documents are only recoverable via the VLM (vision) path. Comments (page marks, image
+    tags) are ours, not the document's letters: a scan is nothing but image tags, and so
+    is a deck exported from Figma (docling-parse returns no text for its Type 3 fonts,
+    and other readers get wrong letters and digits from them)."""
+    markdown = re.sub(r"<!--.*?-->", "", markdown or "", flags=re.S)
     if not markdown.strip():
         return True
     letters = _letter_count(markdown)

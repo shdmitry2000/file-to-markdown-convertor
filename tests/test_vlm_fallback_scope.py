@@ -43,3 +43,30 @@ def test_an_empty_non_pdf_still_fails_loudly():
 def test_page_marks_are_not_the_documents_letters():
     assert worker._docling_output_unusable("<!-- page 1 -->\n\n(1) 2 3 ; 4")
     assert not worker._docling_output_unusable("<!-- page 1 -->\n\nשלום")
+
+
+def test_image_tags_are_not_the_documents_letters():
+    """A scan converts to these only; their letters kept it away from the VLM."""
+    tags = "<!-- page 1 -->\n\n<!-- image page=1 n=1 id=p1-i1 bbox=0.10,0.04,0.28,0.42 -->\n\n" * 9
+    assert worker._vlm_fallback_wanted("/x/scan.pdf", tags) is True
+    assert worker._vlm_fallback_wanted("/x/deck.pdf", tags + "plain readable text") is False
+
+
+def test_a_pdf_that_converts_to_image_tags_only_is_read_by_the_vlm(monkeypatch):
+    import queue
+
+    from app.converters import docling_options, docling_run, vlm
+    tags = "<!-- page 1 -->\n\n<!-- image page=1 n=1 id=p1-i1 bbox=0.10,0.04,0.28,0.42 -->"
+    monkeypatch.setattr(docling_options, "pdf_converter", lambda **kw: object())
+    monkeypatch.setattr(docling_run, "convert", lambda converter, path: (tags, 1, "deck", ""))
+
+    class _VLM:
+        def convert(self, path):
+            return "Company registration in Bulgaria, 2500 EUR"
+    monkeypatch.setattr(vlm, "VLMConverter", _VLM)
+
+    out = queue.Queue()
+    worker._convert_job("/x/deck.pdf", "docling", False, out, True)
+    status, result = out.get_nowait()
+    assert status == "success", result
+    assert result["converter_used"] == "docling+vlm" and "2500 EUR" in result["markdown"]

@@ -78,7 +78,12 @@ constraint-dependencies = [
     "torch>=2.14.1,<2.15",  # torchvision 0.29.x is built against torch 2.14
     # Xray (1.6.8.1): CVE-2026-137507, tar path traversal, fixed in 0.29.2.
     "torchvision>=0.29.2",
-    "transformers>=5.10.0",
+    # CVE-2026-145808 (High), fixed in 5.25.0, which needs huggingface-hub 2.x;
+    # docling-ibm-models allows that from 4.0.5.
+    "transformers>=5.25.0",
+    # 4.0.6 reads table rulings with OpenCV functions table_image_resize.py does not have:
+    # docling then drops the page and still returns a document.
+    "docling-ibm-models>=4.0.5,<4.0.6",
     "litellm>=1.104.0",
     "fsspec>=2026.6.0",
     "multidict>=6.9.1",

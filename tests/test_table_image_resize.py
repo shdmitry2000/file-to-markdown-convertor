@@ -73,3 +73,16 @@ assert "Quarterly income" in chunks[0]["text"], chunks
 """
     r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=150)
     assert r.returncode == 0, r.stderr[-1500:]
+
+
+def test_tableformer_uses_no_opencv_function_the_stand_in_lacks():
+    """docling-ibm-models 4.0.6 called cv2.cvtColor: docling logged it and lost the page."""
+    import importlib.util
+    import re
+    from pathlib import Path
+
+    root = Path(importlib.util.find_spec("docling_ibm_models").submodule_search_locations[0])
+    used = {name for f in (root / "tableformer").rglob("*.py")
+            for name in re.findall(r"\bcv2\.(\w+)", f.read_text(encoding="utf-8"))}
+    assert used, "TableFormer no longer uses cv2: the stand-in can go"
+    assert sorted(n for n in used if not hasattr(tir, n)) == []

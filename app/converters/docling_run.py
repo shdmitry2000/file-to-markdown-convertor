@@ -21,6 +21,7 @@ import os
 import pymupdf
 from docling_core.types.doc import ContentLayer
 
+from . import text_prepare
 from .dbank import _PAGE_MARK
 from .image_ids import PLACEHOLDER, annotate_images
 from .layout_repair import repair
@@ -75,6 +76,9 @@ def convert(converter, source) -> tuple[str, int, str, str]:
     if not path.lower().endswith(".pdf"):
         if path.lower().endswith(".docx"):
             with prepared(path) as source:
+                doc = converter.convert(source).document
+        elif path.lower().endswith(text_prepare.SUFFIXES):
+            with text_prepare.prepared(path) as source:
                 doc = converter.convert(source).document
         else:
             doc = converter.convert(path).document

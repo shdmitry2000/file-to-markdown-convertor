@@ -59,7 +59,7 @@ import random
 import re
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from contextvars import ContextVar, copy_context
 
 from .deadline import (  # noqa: F401 — LLMCallTimeout is imported from here by callers
@@ -208,61 +208,79 @@ def _env_float(name: str, default: float) -> float:
 
 class _Limiter:
     """A process-wide cap shared by async callers (any event loop) and sync callers
-    (worker threads). A threading semaphore, polled from async code: an
-    asyncio.Semaphore is bound to one loop, and this process runs several.
+    (worker threads). A counter under a lock, polled: an asyncio.Semaphore is bound to
+    one loop, and this process runs several.
 
-    Calls a user waits for (they have a deadline) go first: background work takes no
-    slot while one of them waits. An ingest that calls the model per passage took every
-    slot back the moment it was free, and questions ran out of time beside it."""
+    Calls a user waits for (they have a deadline) go first: an ingest that calls the model
+    per passage took every slot back the moment it was free, and questions ran out of time
+    beside it. While they wait, background work keeps ONE slot: an evaluation with more
+    calls than slots stopped every load for minutes. With a single slot in all there is
+    none to keep, and the user's calls go first."""
 
     def __init__(self, limit: int):
         self.limit = limit
-        self._sem = threading.BoundedSemaphore(limit) if limit > 0 else None
+        self._free = limit
         self._waiting = 0  # calls with a deadline that wait for a slot
-        self._waiting_lock = threading.Lock()
+        self._background_waiting = 0
+        self._background = 0  # slots that background calls hold
+        self._lock = threading.Lock()
+
+    def _take(self, background: bool) -> bool:
+        with self._lock:
+            if self._free <= 0:
+                return False
+            if background:
+                if self._waiting and (self._background or self.limit == 1):
+                    return False
+                self._background += 1
+            elif self._free == 1 and self.limit > 1 and self._background_waiting and not self._background:
+                return False  # the slot background work keeps
+            self._free -= 1
+            return True
 
     @contextmanager
-    def _first_in_line(self):
-        with self._waiting_lock:
-            self._waiting += 1
+    def _in_line(self, background: bool):
+        name = "_background_waiting" if background else "_waiting"
+        with self._lock:
+            setattr(self, name, getattr(self, name) + 1)
         try:
             yield
         finally:
-            with self._waiting_lock:
-                self._waiting -= 1
+            with self._lock:
+                setattr(self, name, getattr(self, name) - 1)
 
-    def acquire_sync(self) -> None:
-        if self._sem is None:
-            return
-        left = time_left()
-        if left is None:
-            while self._waiting or not self._sem.acquire(blocking=False):
-                time.sleep(0.05)
-            return
-        with self._first_in_line():
-            if left <= 0 or not self._sem.acquire(timeout=left):
-                raise LLMBudgetSpent("waiting for a free LLM slot: request budget spent")
-
-    async def acquire_async(self) -> None:
-        if self._sem is None:
-            return
+    def _pauses(self, background: bool):
+        """Yields how long to sleep before each next try; ends when a slot is taken."""
         pause = 0.01
-        if time_left() is None:
-            while self._waiting or not self._sem.acquire(blocking=False):
-                await asyncio.sleep(pause)
-                pause = min(pause * 2, 0.25)
-            return
-        with self._first_in_line():
-            while not self._sem.acquire(blocking=False):
+        with self._in_line(background):
+            while not self._take(background):
                 left = time_left()
-                if left <= 0:
+                if left is not None and left <= 0:
                     raise LLMBudgetSpent("waiting for a free LLM slot: request budget spent")
-                await asyncio.sleep(min(pause, left))
+                yield pause if left is None else min(pause, left)
                 pause = min(pause * 2, 0.25)
 
-    def release(self) -> None:
-        if self._sem is not None:
-            self._sem.release()
+    def acquire_sync(self) -> bool:
+        """Waits for a slot. Returns what release() needs: whether this is background work."""
+        background = time_left() is None
+        if self.limit > 0:
+            for pause in self._pauses(background):
+                time.sleep(pause)
+        return background
+
+    async def acquire_async(self) -> bool:
+        background = time_left() is None
+        if self.limit > 0:
+            with closing(self._pauses(background)) as pauses:  # a cancelled wait leaves the line now
+                for pause in pauses:
+                    await asyncio.sleep(pause)
+        return background
+
+    def release(self, background: bool) -> None:
+        if self.limit > 0:
+            with self._lock:
+                self._free += 1
+                self._background -= background
 
 
 _limiter: _Limiter | None = None
@@ -437,7 +455,7 @@ async def _call_async(fn, *args, what: str, **kwargs):
     attempts = _Attempts(what)
     lim = limiter()
     while True:
-        await lim.acquire_async()
+        background = await lim.acquire_async()
         token = _inside.set(True)
         try:
             return await within_deadline(fn(*args, **kwargs), attempt_seconds(kwargs), what)
@@ -445,7 +463,7 @@ async def _call_async(fn, *args, what: str, **kwargs):
             error = exc
         finally:
             _inside.reset(token)
-            lim.release()
+            lim.release(background)
         wait = attempts.next_wait(error)
         if wait is None:
             raised = attempts.give_up(error)
@@ -467,7 +485,7 @@ async def stream_async(open_stream, *args, what: str = "llm stream", **kwargs):
     # variable set inside an async generator would leak into the consumer's frames.
     call_end = time.monotonic() + query_timeout() if has_deadline() else None
     while True:
-        await lim.acquire_async()
+        background = await lim.acquire_async()
         started = False
         try:
             # attempt_seconds raises LLMBudgetSpent when the request has no time left:
@@ -482,7 +500,7 @@ async def stream_async(open_stream, *args, what: str = "llm stream", **kwargs):
                     raise LLMCallTimeout(f"{what}: no complete answer within the LLM call's time")
             pieces = open_stream(*args, **kwargs).__aiter__()
         except BaseException:
-            lim.release()
+            lim.release(background)
             raise
         deadline = time.monotonic() + seconds
         try:
@@ -500,7 +518,7 @@ async def stream_async(open_stream, *args, what: str = "llm stream", **kwargs):
             error = exc
         finally:
             await pieces.aclose()
-            lim.release()
+            lim.release(background)
         wait = attempts.next_wait(error)
         if wait is None:
             raised = attempts.give_up(error)
@@ -536,7 +554,7 @@ def _call_sync(fn, *args, what: str, **kwargs):
     transient = 0
     lim = limiter()
     while True:
-        lim.acquire_sync()
+        background = lim.acquire_sync()
         token = _inside.set(True)
         try:
             return _sync_within_deadline(fn, args, kwargs, attempt_seconds(kwargs), what)
@@ -544,7 +562,7 @@ def _call_sync(fn, *args, what: str, **kwargs):
             error = exc
         finally:
             _inside.reset(token)
-            lim.release()
+            lim.release(background)
         if is_transient(error) and transient < TRANSIENT_ATTEMPTS - 1:
             wait = TRANSIENT_WAITS[min(transient, len(TRANSIENT_WAITS) - 1)]
             transient += 1

@@ -30,7 +30,7 @@ from typing import Any, AsyncIterator, NamedTuple
 
 from ...core import config, gemini_response
 from ...core.json_loads import loads_tolerant
-from ...core.protocol import GenerationParams, LLMClient, LLMResult
+from ...core.protocol import GenerationParams, LLMClient, LLMNoAnswer, LLMResult
 from ...core import generation as _generation
 from ...core.deadline import time_left
 from ...core.resilience import resilient, resilient_stream, resilient_sync, within_deadline
@@ -538,8 +538,11 @@ class VertexProxyClient:
         Uses the :streamGenerateContent endpoint which returns SSE-style 
         line-delimited JSON chunks. Vertex AI streaming can return either
         single objects or arrays of objects per line.
+        A stream that ends without any text raises ``LLMNoAnswer``.
         """
         import httpx
+
+        answered, reason = False, ""
 
         creds = await self._resolve_creds()
 
@@ -570,8 +573,12 @@ class VertexProxyClient:
                         
                         for item in items:
                             text = gemini_response.stream_delta(item)
+                            reason = gemini_response.stop_reason(item) or reason
                             if text:
+                                answered = True
                                 yield text
                     except json.JSONDecodeError:
                         # Skip malformed chunks
                         continue
+        if not answered:
+            raise LLMNoAnswer(reason)

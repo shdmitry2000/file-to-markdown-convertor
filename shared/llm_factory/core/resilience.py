@@ -59,6 +59,7 @@ import random
 import re
 import threading
 import time
+from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
 
 from .deadline import (  # noqa: F401 — LLMCallTimeout is imported from here by callers
@@ -208,31 +209,56 @@ def _env_float(name: str, default: float) -> float:
 class _Limiter:
     """A process-wide cap shared by async callers (any event loop) and sync callers
     (worker threads). A threading semaphore, polled from async code: an
-    asyncio.Semaphore is bound to one loop, and this process runs several."""
+    asyncio.Semaphore is bound to one loop, and this process runs several.
+
+    Calls a user waits for (they have a deadline) go first: background work takes no
+    slot while one of them waits. An ingest that calls the model per passage took every
+    slot back the moment it was free, and questions ran out of time beside it."""
 
     def __init__(self, limit: int):
         self.limit = limit
         self._sem = threading.BoundedSemaphore(limit) if limit > 0 else None
+        self._waiting = 0  # calls with a deadline that wait for a slot
+        self._waiting_lock = threading.Lock()
+
+    @contextmanager
+    def _first_in_line(self):
+        with self._waiting_lock:
+            self._waiting += 1
+        try:
+            yield
+        finally:
+            with self._waiting_lock:
+                self._waiting -= 1
 
     def acquire_sync(self) -> None:
         if self._sem is None:
             return
         left = time_left()
         if left is None:
-            self._sem.acquire()
-        elif left <= 0 or not self._sem.acquire(timeout=left):
-            raise LLMBudgetSpent("waiting for a free LLM slot: request budget spent")
+            while self._waiting or not self._sem.acquire(blocking=False):
+                time.sleep(0.05)
+            return
+        with self._first_in_line():
+            if left <= 0 or not self._sem.acquire(timeout=left):
+                raise LLMBudgetSpent("waiting for a free LLM slot: request budget spent")
 
     async def acquire_async(self) -> None:
         if self._sem is None:
             return
         pause = 0.01
-        while not self._sem.acquire(blocking=False):
-            left = time_left()
-            if left is not None and left <= 0:
-                raise LLMBudgetSpent("waiting for a free LLM slot: request budget spent")
-            await asyncio.sleep(pause if left is None else min(pause, left))
-            pause = min(pause * 2, 0.25)
+        if time_left() is None:
+            while self._waiting or not self._sem.acquire(blocking=False):
+                await asyncio.sleep(pause)
+                pause = min(pause * 2, 0.25)
+            return
+        with self._first_in_line():
+            while not self._sem.acquire(blocking=False):
+                left = time_left()
+                if left <= 0:
+                    raise LLMBudgetSpent("waiting for a free LLM slot: request budget spent")
+                await asyncio.sleep(min(pause, left))
+                pause = min(pause * 2, 0.25)
 
     def release(self) -> None:
         if self._sem is not None:

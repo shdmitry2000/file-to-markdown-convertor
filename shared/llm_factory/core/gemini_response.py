@@ -11,6 +11,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from .protocol import LLMNoAnswer
+
 
 def _answer_parts(candidate: dict[str, Any]) -> list[str]:
     parts = (candidate.get("content") or {}).get("parts") or []
@@ -19,17 +21,21 @@ def _answer_parts(candidate: dict[str, Any]) -> list[str]:
 
 
 def answer_text(data: dict[str, Any]) -> str:
-    """The answer text of a non-streaming response; ``ValueError`` naming the reason
+    """The answer text of a non-streaming response; ``LLMNoAnswer`` naming the reason
     (``promptFeedback`` / ``finishReason``) when there is none."""
     candidates = data.get("candidates") if isinstance(data, dict) else None
-    if not candidates:
-        feedback = data.get("promptFeedback") if isinstance(data, dict) else None
-        raise ValueError(f"Gemini returned no candidates (promptFeedback={feedback!r})")
-    texts = _answer_parts(candidates[0])
+    texts = _answer_parts(candidates[0]) if candidates else []
     if not texts:
-        raise ValueError(
-            f"Gemini returned no answer text (finishReason={candidates[0].get('finishReason')!r})")
+        raise LLMNoAnswer(stop_reason(data))
     return "".join(texts)
+
+
+def stop_reason(data: Any) -> str:
+    """Why this response (or streamed chunk) ends the answer; "" when it does not say."""
+    if not isinstance(data, dict):
+        return ""
+    blocked = (data.get("promptFeedback") or {}).get("blockReason")
+    return blocked or ((data.get("candidates") or [{}])[0].get("finishReason") or "")
 
 
 def stream_delta(chunk: dict[str, Any]) -> str:

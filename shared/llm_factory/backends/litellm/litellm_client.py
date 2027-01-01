@@ -22,7 +22,7 @@ import logging
 import os
 from typing import Any
 
-from ...core.protocol import GenerationParams, LLMClient, LLMResult
+from ...core.protocol import GenerationParams, LLMClient, LLMNoAnswer, LLMResult
 from ...core import generation
 from ...core.generation import takes_schema
 from ...core.resilience import resilient, resilient_stream, resilient_sync, within_deadline
@@ -376,7 +376,8 @@ class LiteLLMClient(LLMClient):
         )
         content = (resp.choices[0].message.content or "")
         cost = _cost_from_response(resp)
-        return LLMResult(text=content, cost_usd=cost, model=self._model, raw=resp)
+        return LLMResult(text=content, cost_usd=cost, model=self._model, raw=resp,
+                         stop_reason="" if content else _stop_reason(resp.choices[0]))
 
     @resilient_stream
     async def stream(self, prompt: str, system: str = "", **extra):
@@ -387,6 +388,7 @@ class LiteLLMClient(LLMClient):
         SSE for every litellm provider (vertex_ai, gemini, openai, …) — not just
         vertex_proxy. Same model/region/auth kwargs as :meth:`text`; ``extra`` carries
         per-call generation kwargs (max_tokens/temperature/thinking) from the caller.
+        A stream that ends without any text raises ``LLMNoAnswer``.
         """
         # Merge before expanding: `**a, **b` with a shared key (both can carry
         # `thinking`) is a TypeError at the call site, not a last-wins merge.
@@ -395,13 +397,18 @@ class LiteLLMClient(LLMClient):
         )
         resp = await self._acompletion(
             call_kwargs, messages=_messages(system, prompt), stream=True)
+        answered, reason = False, ""
         async for chunk in resp:
             try:
                 delta = chunk.choices[0].delta.content
             except (AttributeError, IndexError, TypeError):
                 continue
+            reason = _stop_reason(chunk.choices[0]) or reason
             if delta:
+                answered = True
                 yield delta
+        if not answered:
+            raise LLMNoAnswer(reason)
 
     @resilient
     async def json(
@@ -548,6 +555,13 @@ def _rejects_thinking(exc: Exception, kwargs: dict) -> bool:
 
 def _without_thinking(kwargs: dict) -> dict:
     return {k: v for k, v in kwargs.items() if k not in THINKING_KEYS}
+
+
+def _stop_reason(choice: Any) -> str:
+    """Why the model stopped: the provider's own word for a refused prompt (litellm
+    keeps it beside its ``content_filter``), else litellm's finish reason."""
+    fields = getattr(choice, "provider_specific_fields", None) or {}
+    return fields.get("block_reason") or getattr(choice, "finish_reason", None) or ""
 
 
 def _messages(system: str, prompt: str) -> list[dict]:

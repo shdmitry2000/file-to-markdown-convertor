@@ -23,6 +23,7 @@ class LLMResult:
     - `truncated`: the reply stopped at the output-token cap (set by the JSON methods).
       A cut-off JSON reply is repaired and parses, so without it the caller cannot
       tell a short answer from a cut one.
+    - `stop_reason`: why the model stopped, set when ``text`` is empty.
     """
 
     text: str
@@ -31,6 +32,19 @@ class LLMResult:
     model: str = ""
     raw: object | None = None
     truncated: bool = False
+    stop_reason: str = ""
+
+
+class LLMNoAnswer(ValueError):
+    """The model's reply carried no text. A provider says so with HTTP 200 (Gemini: a
+    prompt its content filter refused), so unchecked it reads as an empty answer. The
+    message is written for the user; ``reason`` is the provider's own word."""
+
+    def __init__(self, reason: object = ""):
+        self.reason = str(reason or "no reason given")
+        super().__init__(
+            f"The language model gave no answer ({self.reason}). Its content filter may have refused the "
+            "question or the passages found for it. Ask in other words, or use another model.")
 
 
 @dataclass(frozen=True)

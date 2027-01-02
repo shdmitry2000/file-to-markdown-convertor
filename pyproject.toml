@@ -1,6 +1,6 @@
 [project]
 name = "file-to-markdown-convertor"
-version = "1.8.2"
+version = "1.8.3"
 description = "Centralized PDF to Markdown conversion service"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -49,7 +49,7 @@ dependencies = [
 # Xray (1.4.4.1): fixed versions sit above upstream caps -- docling pins
 # pillow<13 and litellm pins filelock<4 -- so they are overridden, not constrained.
 override-dependencies = [
-    "pillow>=13.0.0",
+    "pillow>=13.1.0",
     "filelock>=4.4.2",
     # GHSA-6m5v-9gmr-5665 (fix 17.4): docling 2.142 and google-genai cap websockets<17;
     # only their service clients use it, the converter does not.

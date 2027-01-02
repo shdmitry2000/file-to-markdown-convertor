@@ -215,24 +215,30 @@ class _Limiter:
     per passage took every slot back the moment it was free, and questions ran out of time
     beside it. While they wait, background work keeps ONE slot: an evaluation with more
     calls than slots stopped every load for minutes. With a single slot in all there is
-    none to keep, and the user's calls go first."""
+    none to keep, and the user's calls go first.
+
+    A user's calls are served in the order they came. Without a line a call that had just
+    arrived, and tried most often, passed the older ones: with 8 reranked searches at once
+    5% of the ratings waited out their whole LLM_QUERY_TIMEOUT_SECONDS."""
 
     def __init__(self, limit: int):
         self.limit = limit
         self._free = limit
-        self._waiting = 0  # calls with a deadline that wait for a slot
+        self._line: list[object] = []  # calls with a deadline that wait for a slot, oldest first
         self._background_waiting = 0
         self._background = 0  # slots that background calls hold
         self._lock = threading.Lock()
 
-    def _take(self, background: bool) -> bool:
+    def _take(self, background: bool, place: object) -> bool:
         with self._lock:
             if self._free <= 0:
                 return False
             if background:
-                if self._waiting and (self._background or self.limit == 1):
+                if self._line and (self._background or self.limit == 1):
                     return False
                 self._background += 1
+            elif self._line[0] is not place:
+                return False
             elif self._free == 1 and self.limit > 1 and self._background_waiting and not self._background:
                 return False  # the slot background work keeps
             self._free -= 1
@@ -240,25 +246,31 @@ class _Limiter:
 
     @contextmanager
     def _in_line(self, background: bool):
-        name = "_background_waiting" if background else "_waiting"
+        place = object()
         with self._lock:
-            setattr(self, name, getattr(self, name) + 1)
+            self._background_waiting += background
+            if not background:
+                self._line.append(place)
         try:
-            yield
+            yield place
         finally:
             with self._lock:
-                setattr(self, name, getattr(self, name) - 1)
+                self._background_waiting -= background
+                if not background:
+                    self._line.remove(place)
 
     def _pauses(self, background: bool):
         """Yields how long to sleep before each next try; ends when a slot is taken."""
         pause = 0.01
-        with self._in_line(background):
-            while not self._take(background):
+        with self._in_line(background) as place:
+            while not self._take(background, place):
                 left = time_left()
                 if left is not None and left <= 0:
                     raise LLMBudgetSpent("waiting for a free LLM slot: request budget spent")
                 yield pause if left is None else min(pause, left)
-                pause = min(pause * 2, 0.25)
+                # Short for a user's call: only the first in line may take the slot, and it
+                # must not stand free until they look again.
+                pause = min(pause * 2, 0.25 if background else 0.03)
 
     def acquire_sync(self) -> bool:
         """Waits for a slot. Returns what release() needs: whether this is background work."""
